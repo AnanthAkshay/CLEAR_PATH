@@ -50,6 +50,7 @@ web/*.tsbuildinfo
 
 # Local service logs
 uvicorn.log
+clearpath-api.log
 
 # IDE and OS files
 .vscode/
