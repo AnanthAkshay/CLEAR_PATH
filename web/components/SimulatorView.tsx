@@ -1,0 +1,580 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  buildEmergencyRequest,
+  buildSignedEmergencyRequest,
+  type BusMessage,
+  type DispatchPlan,
+  type Metrics,
+  type SimulationState,
+} from "@/lib/api";
+import { data, type Source } from "@/lib/adapter";
+import { hospitalById, hospitalByNode, hospitalPoint, junctionPoint, routePoints } from "@/lib/scene";
+import { GlyphPause, GlyphPlay, GlyphReset } from "./glyphs";
+import { Button, Scrubber, SectionLabel, SourceTag, Tag } from "./primitives";
+import { SceneLayer } from "./SceneLayer";
+
+type Scenario = "normal" | "emergency" | "spoofed";
+type OriginId = "j_0_0" | "j_3_5" | "j_5_1";
+
+/**
+ * Where the incident is raised. The dispatcher ranks facilities from the node
+ * nearest this point, so the origin decides the destination hospital: j_0_0
+ * ranks HOSP_RIVERSIDE, j_3_5 HOSP_NORTH and j_5_1 HOSP_WEST. Each `edge` and
+ * `heading` pair is the road bearing the gateway checks, so the request passes
+ * position and heading validation.
+ */
+const ORIGINS: Array<{ node: OriginId; edge: [string, string]; heading: number }> = [
+  { node: "j_0_0", edge: ["j_0_0", "j_0_1"], heading: 90 },
+  { node: "j_3_5", edge: ["j_3_5", "j_2_5"], heading: 180 },
+  { node: "j_5_1", edge: ["j_5_1", "j_5_0"], heading: 270 },
+];
+
+const DEFAULT_PATH = ["j_0_0", "j_0_1", "j_0_2", "j_1_2", "j_2_2"];
+const MAX_TICKS = 900;
+const BANNER_H = 36;
+
+const PARAMS = [
+  { key: "window_s", label: "window_s", min: 10, max: 45, step: 1, note: "lookahead" },
+  { key: "queue_flush_threshold", label: "queue_flush_threshold", min: 4, max: 20, step: 1, note: "pre-clear" },
+  { key: "alpha", label: "alpha", min: 0, max: 1, step: 0.05, note: "triage weight" },
+] as const;
+
+type ParamKey = (typeof PARAMS)[number]["key"];
+
+/** POST /emergency returns the plan; the bus does not re-broadcast it. */
+interface ActiveDispatch {
+  plan: DispatchPlan;
+  startTick: number;
+}
+
+/**
+ * Two tones only: signal green for any green, dimmed green for the yellow
+ * clearance interval, emergency red for all-red phases.
+ */
+function phaseTone(phase: string): string {
+  if (phase.endsWith("GREEN")) return "var(--signal)";
+  if (phase.endsWith("YELLOW")) return "rgba(43,227,138,0.42)";
+  return "var(--emergency)";
+}
+
+function fieldNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function SimulatorView() {
+  const [state, setState] = useState<SimulationState | null>(null);
+  const [metrics, setMetrics] = useState<Metrics | null>(null);
+  const [messages, setMessages] = useState<BusMessage[]>([]);
+  const [source, setSource] = useState<Source>("mock");
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [running, setRunning] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [scenario, setScenario] = useState<Scenario>("normal");
+  const [origin, setOrigin] = useState<OriginId>("j_0_0");
+  const [params, setParams] = useState<Record<ParamKey, number>>({
+    window_s: 25,
+    queue_flush_threshold: 12,
+    alpha: 0.7,
+  });
+
+  const [dispatch, setDispatch] = useState<ActiveDispatch | null>(null);
+  const ambulanceStart = useRef<number | null>(null);
+  const scenarioSent = useRef<Scenario | null>(null);
+
+  const refresh = useCallback(async () => {
+    const [stateResult, messagesResult] = await Promise.all([data.state(), data.messages(24)]);
+    setState(stateResult.data);
+    setMetrics(stateResult.data.metrics_summary);
+    setMessages(messagesResult.data);
+    setSource(stateResult.source);
+    setError(stateResult.error);
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (state?.active_ambulances.length && ambulanceStart.current === null) {
+      ambulanceStart.current = state.tick;
+    }
+    if (!state?.active_ambulances.length) {
+      ambulanceStart.current = null;
+    }
+  }, [state]);
+
+  useEffect(() => {
+    if (!running) return;
+    let cancelled = false;
+    let timer = 0;
+
+    const tickOnce = async () => {
+      const result = await data.step(1);
+      if (cancelled) return;
+      setState(result.data);
+      setMetrics(result.data.metrics_summary);
+      setSource(result.source);
+      setError(result.error);
+      const log = await data.messages(24);
+      if (!cancelled) setMessages(log.data);
+      timer = window.setTimeout(tickOnce, 600);
+    };
+
+    timer = window.setTimeout(tickOnce, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [running]);
+
+  const dispatchScenario = useCallback(
+    async (next: Scenario, tick: number, from: OriginId) => {
+      if (next === "normal") return;
+      const start = ORIGINS.find((entry) => entry.node === from) ?? ORIGINS[0];
+      const point = junctionPoint(start.node) ?? { x: 0, y: 0 };
+      // A unit id the engine has not seen before keeps the gateway's position
+      // continuity check meaningful: each run is a fresh dispatch from the origin.
+      const unit = `AMB_${Math.max(1, Math.round(tick))}`;
+      const telemetry = {
+        x: point.x,
+        y: point.y,
+        speed_mps: 10,
+        accel_mps2: 0,
+        heading_deg: start.heading,
+        edge_id: `${start.edge[0]}_${start.edge[1]}`,
+        lane: 0,
+        vehicle_id: unit,
+      };
+      const body =
+        next === "spoofed"
+          ? buildEmergencyRequest({
+              vehicle_id: unit,
+              token: `${unit}.forged.0.deadbeef`,
+              nonce: `spoof-${Date.now()}`,
+              incident_loc: [point.x, point.y],
+              telemetry,
+            })
+          : await buildSignedEmergencyRequest(tick, {
+              vehicle_id: unit,
+              incident_loc: [point.x, point.y],
+              telemetry,
+            });
+      const result = await data.emergency(body);
+      const log = await data.messages(24);
+      setMessages(log.data);
+      // The plan exists only in this response, so keep it locally.
+      setDispatch(result.data.dispatch ? { plan: result.data.dispatch, startTick: tick } : null);
+    },
+    [],
+  );
+
+  async function toggleRun() {
+    if (running) {
+      setRunning(false);
+      return;
+    }
+    if (scenario !== "normal" && scenarioSent.current !== scenario) {
+      scenarioSent.current = scenario;
+      await dispatchScenario(scenario, state?.tick ?? 0, origin);
+    }
+    setRunning(true);
+  }
+
+  async function reset() {
+    setRunning(false);
+    setBusy(true);
+    scenarioSent.current = null;
+    ambulanceStart.current = null;
+    setDispatch(null);
+    const result = await data.reset(42);
+    setSource(result.source);
+    await refresh();
+    setBusy(false);
+  }
+
+  async function seek(target: number) {
+    if (!state || target <= state.tick) return;
+    const result = await data.step(Math.min(1000, target - state.tick));
+    setState(result.data);
+    setMetrics(result.data.metrics_summary);
+    setSource(result.source);
+  }
+
+  const ambulance = state?.vehicles.find((vehicle) => vehicle.kind === "ambulance");
+  const busPlan = useMemo(
+    () => [...messages].reverse().find((message) => message.type === "RoutePlan"),
+    [messages],
+  );
+  const path = useMemo(() => {
+    const nodes = dispatch?.plan.path ?? busPlan?.path_nodes;
+    if (Array.isArray(nodes) && nodes.length > 1 && nodes.every((node) => typeof node === "string")) {
+      return nodes as string[];
+    }
+    return DEFAULT_PATH;
+  }, [dispatch, busPlan]);
+  const points = useMemo(() => routePoints(path), [path]);
+
+  const hospital =
+    dispatch?.plan.hospital_id ??
+    (typeof busPlan?.hospital_id === "string" ? busPlan.hospital_id : "—");
+  // A RoutePlan carries the facility id; the bus fallback may only carry the
+  // corridor, whose terminal node is the facility itself.
+  const destination = useMemo(
+    () => hospitalById(hospital) ?? hospitalByNode(path[path.length - 1]),
+    [hospital, path],
+  );
+  const destinationPoint = useMemo(() => hospitalPoint(destination), [destination]);
+  const totalEta = dispatch?.plan.total_eta_s ?? fieldNumber(busPlan?.total_eta_s);
+  const startTick = dispatch ? dispatch.startTick : ambulanceStart.current;
+  const elapsed = startTick !== null && state ? Math.max(0, state.tick - startTick) : 0;
+  const remaining = totalEta !== null ? Math.max(0, totalEta - elapsed) : null;
+  const progress = totalEta !== null ? Math.min(1, elapsed / totalEta) : 0;
+
+  const etaTable = (dispatch?.plan.eta_by_junction ?? busPlan?.eta_by_junction) as
+    | Record<string, number>
+    | undefined;
+  const nextJunction = useMemo(() => {
+    if (!etaTable || typeof etaTable !== "object") return null;
+    const upcoming = Object.entries(etaTable)
+      .filter(([, eta]) => eta > elapsed + 0.01)
+      .sort((a, b) => a[1] - b[1]);
+    return upcoming[0] ?? null;
+  }, [etaTable, elapsed]);
+
+  const alerts = messages
+    .filter((message) => message.type === "AuthResult" && message.is_authenticated === false)
+    .slice(-2)
+    .reverse();
+
+  const signalEntries = Object.entries(state?.signals ?? {});
+  const greenCount = signalEntries.filter(([, phase]) => String(phase).endsWith("GREEN")).length;
+  const vmsEntries = Object.entries(state?.vms_board ?? {});
+  const railTop = alerts.length ? alerts.length * BANNER_H + 16 : 16;
+
+  return (
+    <div className="relative min-h-[calc(100vh-4rem)] w-full lg:h-[calc(100vh-4rem)] lg:overflow-hidden">
+      {/* Slim security banners */}
+      {alerts.length ? (
+        <div className="relative z-30 lg:absolute lg:inset-x-0 lg:top-0">
+          {alerts.map((alert) => (
+            <div
+              key={alert.id}
+              className="flex h-9 items-center gap-3 border-b border-emergency/40 bg-emergency/[0.12] px-4"
+            >
+              <span className="h-1.5 w-1.5 shrink-0 bg-emergency" style={{ boxShadow: "0 0 8px var(--emergency)" }} />
+              <span className="mono-label shrink-0 text-[0.55rem] text-emergency">AUTH REJECT</span>
+              <span className="shrink-0 font-mono text-[0.64rem] text-ink">
+                {String(alert.vehicle_id ?? "AMB_1")} · risk{" "}
+                {fieldNumber(alert.risk_score)?.toFixed(2) ?? "—"}
+              </span>
+              <span className="truncate font-mono text-[0.6rem] text-muted">
+                {Array.isArray(alert.reasons) ? (alert.reasons as string[]).join(" / ") : "—"}
+              </span>
+              <span className="mono-label ml-auto hidden shrink-0 text-[0.5rem] text-emergency sm:block">
+                PREEMPTION DENIED
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Full-bleed grid scene */}
+      <div className="relative h-[52vh] w-full lg:absolute lg:inset-0 lg:h-full">
+        <SceneLayer
+          className="h-full w-full"
+          signals={state?.signals}
+          ambulancePath={points}
+          progress={progress}
+          hospital={destination}
+        />
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_40%,transparent_35%,rgba(10,12,15,0.72)_100%)]"
+        />
+        <div className="pointer-events-none absolute bottom-4 left-1/2 hidden -translate-x-1/2 lg:block">
+          <span className="mono-label text-[0.5rem] text-muted">
+            {greenCount} / {signalEntries.length || 36} JUNCTIONS GREEN
+          </span>
+        </div>
+
+      </div>
+
+      {/* Floating control rail */}
+      <aside
+        className="relative z-20 mx-3 mt-3 border border-hairline bg-raised p-4 lg:absolute lg:left-4 lg:mx-0 lg:mt-0 lg:w-[272px] lg:max-h-[calc(100vh-4rem-7.5rem)] lg:overflow-y-auto"
+        style={{ top: railTop }}
+      >
+        <div className="flex items-center justify-between">
+          <SectionLabel index="C">Control</SectionLabel>
+          <SourceTag source={source} error={error} />
+        </div>
+
+        <div className="mt-4">
+          <div className="mono-label mb-2 text-[0.5rem]">SCENARIO</div>
+          <div className="grid grid-cols-3 gap-px border border-hairline bg-hairline">
+            {(["normal", "emergency", "spoofed"] as Scenario[]).map((option) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => {
+                  setScenario(option);
+                  scenarioSent.current = null;
+                }}
+                aria-pressed={scenario === option}
+                className={`bg-raised px-1.5 py-2 font-mono text-[0.54rem] uppercase tracking-[0.06em] transition-colors duration-500 ease-instrument ${
+                  scenario === option
+                    ? option === "normal"
+                      ? "text-signal"
+                      : "text-emergency"
+                    : "text-muted hover:text-ink"
+                }`}
+              >
+                {option}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-[0.64rem] leading-relaxed text-muted">
+            {scenario === "normal"
+              ? "No preemption request. Signals cycle on the engine's fixed plan."
+              : scenario === "emergency"
+                ? "POST /emergency signed with the development HMAC secret, bound to the live tick."
+                : "Same request, signature forged → the gate rejects it and no corridor opens."}
+          </p>
+          {scenario !== "normal" ? (
+            <div className="mt-3">
+              <div className="mono-label mb-2 text-[0.5rem]">INCIDENT ORIGIN</div>
+              <div className="grid grid-cols-3 gap-px border border-hairline bg-hairline">
+                {ORIGINS.map((entry) => (
+                  <button
+                    key={entry.node}
+                    type="button"
+                    onClick={() => {
+                      setOrigin(entry.node);
+                      scenarioSent.current = null;
+                    }}
+                    aria-pressed={origin === entry.node}
+                    className={`bg-raised px-1 py-2 font-mono text-[0.54rem] tracking-[0.04em] transition-colors duration-500 ease-instrument ${
+                      origin === entry.node ? "text-ink" : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    {entry.node}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-2 text-[0.6rem] leading-relaxed text-muted">
+                Triage ranks facilities from the junction nearest this point, so the
+                origin selects the destination and its corridor.
+              </p>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button onClick={toggleRun} disabled={busy}>
+            {running ? <GlyphPause size={13} /> : <GlyphPlay size={13} />}
+            {running ? "Pause" : "Run"}
+          </Button>
+          <Button onClick={reset} variant="ghost" disabled={busy}>
+            <GlyphReset size={13} />
+            Reset
+          </Button>
+        </div>
+
+        <div className="mt-4 space-y-3 border-t border-hairline pt-4">
+          <div className="mono-label flex items-center justify-between text-[0.5rem]">
+            <span>ENGINE PARAMETERS</span>
+            <span className={source === "live" ? "text-muted" : "text-ink"}>
+              {source === "live" ? "FIXED" : "MOCK"}
+            </span>
+          </div>
+          {PARAMS.map((param) => (
+            <div key={param.key}>
+              <div className="flex items-baseline justify-between">
+                <label htmlFor={param.key} className="mono-label text-[0.5rem]">
+                  {param.label}
+                </label>
+                <span className="font-mono text-[0.62rem] tabular-nums text-ink">
+                  {param.key === "alpha" ? params.alpha.toFixed(2) : params[param.key]}
+                </span>
+              </div>
+              <input
+                id={param.key}
+                type="range"
+                min={param.min}
+                max={param.max}
+                step={param.step}
+                value={params[param.key]}
+                disabled={source === "live"}
+                onChange={(event) =>
+                  setParams((current) => ({ ...current, [param.key]: Number(event.target.value) }))
+                }
+                aria-describedby={`${param.key}-note`}
+                className="mt-1"
+              />
+            </div>
+          ))}
+          <p className="text-[0.6rem] leading-relaxed text-muted">
+            {source === "live"
+              ? "SimConfig is read at engine construction and the API exposes no config route, so the live engine keeps its defaults. Reset re-seeds it at 42."
+              : "Backend unreachable — sliders drive the local fallback engine."}
+          </p>
+        </div>
+      </aside>
+
+      {/* Floating telemetry panel */}
+      <aside
+        className="relative z-20 mx-3 mt-3 border border-hairline bg-raised p-4 lg:absolute lg:right-4 lg:mx-0 lg:mt-0 lg:w-[300px] lg:max-h-[calc(100vh-4rem-7.5rem)] lg:overflow-y-auto"
+        style={{ top: railTop }}
+      >
+        <SectionLabel index="T">Telemetry</SectionLabel>
+
+        <div className="mt-4 grid grid-cols-2 gap-x-3 gap-y-4 border-b border-hairline pb-4">
+          <div>
+            <div className="mono-label text-[0.48rem]">AMBULANCE SPEED</div>
+            <div className="mt-1 font-mono text-xl tabular-nums leading-none text-ink">
+              {ambulance ? ambulance.speed_mps.toFixed(1) : "—"}
+              <span className="ml-1 text-[0.55rem] text-muted">m/s</span>
+            </div>
+          </div>
+          <div>
+            <div className="mono-label text-[0.48rem]">ETA</div>
+            <div className="mt-1 font-mono text-xl tabular-nums leading-none text-signal">
+              {remaining !== null ? remaining.toFixed(1) : "—"}
+              <span className="ml-1 text-[0.55rem] text-muted">s</span>
+            </div>
+          </div>
+          <div className="col-span-2">
+            <div className="mono-label flex items-center gap-1.5 text-[0.48rem]">
+              <span className="h-1 w-1 bg-signal" aria-hidden />
+              CURRENT HOSPITAL
+            </div>
+            <div className="mt-1 break-all font-mono text-[0.66rem] text-signal">
+              {destination?.id ?? hospital}
+            </div>
+            {destination ? (
+              <div className="mt-0.5 break-words font-mono text-[0.56rem] leading-relaxed text-muted">
+                {destination.name}
+                <span className="block">
+                  node {destination.node}
+                  {destinationPoint ? ` · ${destinationPoint.x} m / ${destinationPoint.y} m` : ""}
+                  {path.length ? ` · ${path.length}-node corridor` : ""}
+                </span>
+              </div>
+            ) : null}
+          </div>
+          <div className="col-span-2">
+            <div className="mono-label text-[0.48rem]">NEXT JUNCTION</div>
+            <div className="mt-1 font-mono text-[0.66rem] text-ink">
+              {nextJunction ? `${nextJunction[0]} @ ${nextJunction[1].toFixed(1)} s` : "—"}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-3 gap-2 border-b border-hairline pb-4">
+          <div>
+            <div className="mono-label text-[0.48rem]">STOPS</div>
+            <div className="font-mono text-sm tabular-nums text-ink">{metrics?.ambulance_stops ?? 0}</div>
+          </div>
+          <div>
+            <div className="mono-label text-[0.48rem]">TRAVEL</div>
+            <div className="font-mono text-sm tabular-nums text-ink">
+              {metrics?.ambulance_travel_time_s != null
+                ? `${metrics.ambulance_travel_time_s.toFixed(0)} s`
+                : "—"}
+            </div>
+          </div>
+          <div>
+            <div className="mono-label text-[0.48rem]">MAX Q</div>
+            <div className="font-mono text-sm tabular-nums text-ink">{metrics?.network_max_queue ?? "—"}</div>
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <div className="mono-label mb-2 flex items-center justify-between text-[0.5rem]">
+            <span>JUNCTION PHASES</span>
+            <span>
+              {greenCount}G / {signalEntries.length}N
+            </span>
+          </div>
+          <div className="max-h-48 space-y-px overflow-y-auto pr-1">
+            {signalEntries.map(([id, phase]) => (
+              <div key={id} className="flex items-center gap-2 border-b border-hairline py-1 font-mono text-[0.58rem]">
+                <span
+                  aria-hidden
+                  className="h-1.5 w-1.5 shrink-0"
+                  style={{ background: phaseTone(String(phase)) }}
+                />
+                <span className="text-muted">{id}</span>
+                <span
+                  className="ml-auto uppercase tracking-[0.04em]"
+                  style={{ color: phaseTone(String(phase)) }}
+                >
+                  {String(phase).replace(/_/g, " ")}
+                </span>
+              </div>
+            ))}
+            {!signalEntries.length ? (
+              <p className="py-3 font-mono text-[0.6rem] text-muted">no snapshot yet</p>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="mt-4 border-t border-hairline pt-3">
+          <div className="mono-label text-[0.48rem]">ACTIVE UNITS</div>
+          <div className="mt-1 font-mono text-[0.62rem] text-ink">
+            {state?.active_ambulances.length ? state.active_ambulances.join(" / ") : "none"}
+          </div>
+        </div>
+
+        {vmsEntries.length ? (
+          <div className="mt-3">
+            <div className="mono-label mb-1 text-[0.48rem]">VMS ADVISORIES</div>
+            {vmsEntries.slice(0, 3).map(([node, text]) => (
+              <p key={node} className="border-b border-hairline py-1.5 font-mono text-[0.58rem] leading-relaxed text-muted">
+                <span className="text-ink">{node}</span> {String(text)}
+              </p>
+            ))}
+          </div>
+        ) : null}
+      </aside>
+
+      {/* Bottom timeline */}
+      <div className="relative z-20 border-t border-hairline bg-bg px-3 py-3 lg:absolute lg:inset-x-0 lg:bottom-0 lg:px-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex shrink-0 items-center gap-2">
+            <span className={`h-1.5 w-1.5 ${source === "live" ? "bg-signal" : "bg-emergency"}`} />
+            <span className="mono-label text-[0.5rem] text-muted">
+              {source === "live" ? "LIVE API" : "MOCK FALLBACK"}
+            </span>
+            <Tag tone={state?.preemption_enabled ? "accept" : "neutral"}>
+              PREEMPTION {state?.preemption_enabled ? "ON" : "OFF"}
+            </Tag>
+          </div>
+          <div className="min-w-[160px] flex-1">
+            <Scrubber value={state?.tick ?? 0} max={MAX_TICKS} onSeek={seek} label="TIMELINE" />
+          </div>
+          <div className="flex items-center gap-1.5">
+            {[5, 25, 100].map((n) => (
+              <button
+                key={n}
+                type="button"
+                onClick={() => state && seek(state.tick + n)}
+                className="mono-label border border-hairline px-2 py-1.5 text-[0.5rem] text-muted transition-colors duration-500 ease-instrument hover:border-ink/40 hover:text-ink"
+              >
+                +{n}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-baseline gap-2">
+            <span className="mono-label text-[0.48rem] text-muted">TICK</span>
+            <span className="font-mono text-sm tabular-nums text-ink">
+              {String(state?.tick ?? 0).padStart(4, "0")}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

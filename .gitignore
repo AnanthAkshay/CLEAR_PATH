@@ -44,6 +44,12 @@ data/contact.jsonl
 # Web frontend
 web/node_modules/
 web/dist/
+web/.next/
+web/dev.log
+web/*.tsbuildinfo
+
+# Local service logs
+uvicorn.log
 
 # IDE and OS files
 .vscode/

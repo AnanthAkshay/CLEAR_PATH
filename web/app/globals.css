@@ -1,0 +1,406 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #0a0c0f;
+  --surface: #11141a;
+  --hairline: rgba(255, 255, 255, 0.08);
+  --text: #e8e6e1;
+  --muted: #8a8f98;
+  --emergency: #ff4d2e;
+  --emergency-hover: #ff6a51;
+  --signal: #2be38a;
+  --text-soft: #c8c5bf;
+  --surface-raised: #0b0e12;
+  --surface-code: #0d1015;
+  --surface-well: #141821;
+  --scroll-thumb: #23272f;
+  --scroll-thumb-hover: #343a45;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+* {
+  border-color: var(--hairline);
+}
+
+html {
+  background: var(--bg);
+  color: var(--text);
+  scroll-behavior: smooth;
+}
+
+body {
+  position: relative;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans), Geist, ui-sans-serif, system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+::selection {
+  background: var(--emergency);
+  color: #0a0c0f;
+}
+
+:focus-visible {
+  outline: 1px solid var(--signal);
+  outline-offset: 3px;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border: 2px solid var(--bg);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+}
+
+.font-display {
+  font-family: var(--font-serif), "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+
+.mono-label {
+  font-family: var(--font-mono), "JetBrains Mono", monospace;
+  font-size: 0.6875rem;
+  line-height: 1.2;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.shell {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding-left: 24px;
+  padding-right: 24px;
+}
+
+@media (min-width: 1024px) {
+  .shell {
+    padding-left: 48px;
+    padding-right: 48px;
+  }
+}
+
+.hairline-t {
+  border-top: 1px solid var(--hairline);
+}
+.hairline-b {
+  border-bottom: 1px solid var(--hairline);
+}
+
+.grid-backdrop {
+  background-image: linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: calc(100% / 12) 100%;
+}
+
+.noise::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.35;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.045) 0.5px, transparent 0.5px);
+  background-size: 3px 3px;
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid var(--hairline);
+  border-radius: 2px;
+  font-family: var(--font-mono), "JetBrains Mono", monospace;
+  font-size: 0.6875rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  transition:
+    background 0.4s var(--ease),
+    color 0.4s var(--ease),
+    border-color 0.4s var(--ease);
+}
+
+.btn-primary {
+  background: var(--emergency);
+  border-color: var(--emergency);
+  color: #0a0c0f;
+}
+.btn-primary:hover {
+  background: var(--emergency-hover);
+  border-color: var(--emergency-hover);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--text);
+}
+.btn-ghost:hover {
+  border-color: var(--signal);
+  color: var(--signal);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Range input */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 22px;
+  background: transparent;
+  cursor: ew-resize;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 1px;
+  background: var(--hairline);
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -5px;
+  width: 11px;
+  height: 11px;
+  border-radius: 0;
+  background: var(--text);
+  border: 1px solid var(--text);
+  transition: background 0.3s var(--ease);
+}
+input[type="range"]:hover::-webkit-slider-thumb {
+  background: var(--signal);
+  border-color: var(--signal);
+}
+input[type="range"]::-moz-range-track {
+  height: 1px;
+  background: var(--hairline);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 0;
+  background: var(--text);
+  border: 1px solid var(--text);
+}
+
+/* Docs prose */
+.prose-docs {
+  max-width: 68ch;
+  color: var(--text-soft);
+  font-size: 16px;
+}
+.prose-docs h1,
+.prose-docs h2,
+.prose-docs h3,
+.prose-docs h4 {
+  font-family: var(--font-serif), "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  line-height: 1.15;
+  margin: 2.2em 0 0.6em;
+  scroll-margin-top: 96px;
+}
+.prose-docs h1 {
+  font-size: clamp(2rem, 3.4vw, 2.9rem);
+  margin-top: 0;
+}
+.prose-docs h2 {
+  font-size: clamp(1.5rem, 2.2vw, 1.9rem);
+  padding-top: 0.6em;
+  border-top: 1px solid var(--hairline);
+}
+.prose-docs h3 {
+  font-size: 1.25rem;
+}
+.prose-docs p {
+  margin: 0.9em 0;
+  color: var(--text-soft);
+}
+.prose-docs a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--hairline);
+  text-underline-offset: 3px;
+}
+.prose-docs a:hover {
+  color: var(--signal);
+  text-decoration-color: var(--signal);
+}
+.prose-docs ul,
+.prose-docs ol {
+  margin: 0.9em 0 0.9em 1.1em;
+  color: var(--text-soft);
+}
+.prose-docs ul {
+  list-style: square;
+}
+.prose-docs ol {
+  list-style: decimal;
+}
+.prose-docs li {
+  margin: 0.35em 0;
+}
+.prose-docs code {
+  font-family: var(--font-mono), "JetBrains Mono", monospace;
+  font-size: 0.84em;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  padding: 0.1em 0.35em;
+  color: var(--text);
+  word-break: break-word;
+}
+.prose-docs pre {
+  background: var(--surface-code);
+  border: 1px solid var(--hairline);
+  padding: 18px 20px;
+  overflow-x: auto;
+  margin: 1.2em 0;
+  border-radius: 2px;
+}
+.prose-docs pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: 0.8rem;
+  line-height: 1.7;
+  color: var(--text-soft);
+}
+.prose-docs table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.4em 0;
+  font-size: 0.86rem;
+  display: block;
+  overflow-x: auto;
+}
+.prose-docs th {
+  font-family: var(--font-mono), "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  text-align: left;
+  font-weight: 500;
+  padding: 10px 14px 10px 0;
+  border-bottom: 1px solid var(--hairline);
+  white-space: nowrap;
+}
+.prose-docs td {
+  padding: 9px 14px 9px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  vertical-align: top;
+  color: var(--text-soft);
+}
+.prose-docs blockquote {
+  border-left: 1px solid var(--emergency);
+  margin: 1.2em 0;
+  padding: 0.2em 0 0.2em 18px;
+  color: var(--muted);
+}
+.prose-docs hr {
+  border: 0;
+  border-top: 1px solid var(--hairline);
+  margin: 2.4em 0;
+}
+.prose-docs img {
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--hairline);
+}
+.prose-docs strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Q-network activation pulse and signal-flow dashes */
+@keyframes net-node-pulse {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.net-node {
+  animation: net-node-pulse 3.2s var(--ease) infinite;
+}
+
+@keyframes net-dash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.net-flow {
+  animation: net-dash 1.6s linear infinite;
+}
+
+/* Route content: staggered entry after the wipe, transform/opacity only */
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.page-stagger > * {
+  animation: page-enter 0.8s var(--ease) both;
+}
+.page-stagger > *:nth-child(1) {
+  animation-delay: 0.16s;
+}
+.page-stagger > *:nth-child(2) {
+  animation-delay: 0.22s;
+}
+.page-stagger > *:nth-child(3) {
+  animation-delay: 0.28s;
+}
+.page-stagger > *:nth-child(4) {
+  animation-delay: 0.32s;
+}
+.page-stagger > *:nth-child(n + 5) {
+  animation-delay: 0.36s;
+}
+
+/* Reduced motion: keep static states and crossfades */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .page-stagger > * {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
