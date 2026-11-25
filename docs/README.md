@@ -25,7 +25,6 @@ ClearPath-lite is an open-source, multi-agent AI system designed for intelligent
 | [SIMULATION.md](SIMULATION.md) | Synthetic 2D urban grid physics, IDM-lite car-following mechanics, Poisson traffic demand generation, clearance intervals, and physical limitations. |
 | [API.md](API.md) | FastAPI REST service specification, endpoint schemas, concurrency guarantees (`asyncio.Lock`), and verified `curl` execution examples. |
 | [DASHBOARD_GUIDE.md](DASHBOARD_GUIDE.md) | Interactive Streamlit interface guide, map visualization layers, signal indicator interpretation, security verdict inspection, and scenario reproduction. |
-| [DEPLOY_STREAMLIT.md](DEPLOY_STREAMLIT.md) | Complete deployment guide for launching the multi-page Streamlit application to Streamlit Community Cloud or Docker containers. |
 | [UI_QA_REPORT.md](UI_QA_REPORT.md) | Quality assurance and compliance report verifying all 20 UI features, editorial design tokens, and zero-overflow responsive testing. |
 | [METRICS.md](METRICS.md) | Mathematical formulas, telemetry collection rules, vehicle coverage boundaries, and implementation code references for all system metrics. |
 | [RESULTS.md](RESULTS.md) | Verified empirical benchmarks: normal traffic baselines, emergency preemption comparison, 6-attack spoofed audit, 5-seed sweeps, and 3-way RL evaluation. |
