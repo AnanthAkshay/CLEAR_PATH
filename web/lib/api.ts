@@ -306,7 +306,7 @@ export async function buildSignedEmergencyRequest(
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3500);
+  const timeout = setTimeout(() => controller.abort(), 25000);
   try {
     const res = await fetch(`${API_BASE}${path}`, {
       ...init,
