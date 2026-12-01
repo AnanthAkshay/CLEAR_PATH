@@ -179,3 +179,17 @@ def test_contact_endpoint_validation_errors(client: TestClient) -> None:
     # Short message
     res3 = client.post("/contact", json={"name": "Bob", "email": "bob@city.gov", "message": "Hi"})
     assert res3.status_code == 422
+
+
+def test_root_endpoint(client: TestClient) -> None:
+    res_json = client.get("/", headers={"Accept": "application/json"})
+    assert res_json.status_code == 200
+    payload = res_json.json()
+    assert payload["status"] == "ok"
+    assert payload["service"] == "clearpath-lite"
+    assert payload["docs"] == "/docs"
+
+    res_html = client.get("/", headers={"Accept": "text/html"})
+    assert res_html.status_code == 200
+    assert "ClearPath-lite" in res_html.text
+    assert "/docs" in res_html.text

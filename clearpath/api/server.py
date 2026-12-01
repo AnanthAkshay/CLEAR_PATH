@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, field_validator
 
 from clearpath.bus.messages import PreemptionRequest, Telemetry
@@ -223,6 +224,67 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+# ------------------------------------------------------------------
+# GET /
+# ------------------------------------------------------------------
+
+
+@app.get("/", summary="API service overview")
+def root_overview(
+    request: Request,
+    engine: ClearPathEngine = Depends(get_engine),
+) -> Any:
+    """Return an HTML status page for browsers or JSON metadata for API clients."""
+    tick = engine.current_tick
+    accept = request.headers.get("accept", "")
+    if "text/html" in accept:
+        html = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ClearPath-lite API</title>
+  <style>
+    body {{ background:#0A0C0F; color:#E8E6E1; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; margin:0; padding:48px 24px; }}
+    .card {{ max-width:640px; margin:0 auto; border:1px solid rgba(255,255,255,0.12); background:#11141A; padding:28px; }}
+    .label {{ color:#8A8F98; font-size:11px; letter-spacing:0.16em; text-transform:uppercase; }}
+    h1 {{ font-size:22px; font-weight:600; margin:10px 0 8px; }}
+    p {{ color:#8A8F98; font-size:13px; line-height:1.6; }}
+    .ok {{ color:#2BE38A; }}
+    ul {{ list-style:none; padding:0; margin:20px 0 0; border-top:1px solid rgba(255,255,255,0.08); }}
+    li {{ display:flex; justify-content:space-between; padding:10px 0; border-bottom:1px solid rgba(255,255,255,0.08); font-size:13px; }}
+    a {{ color:#2BE38A; text-decoration:none; }}
+    a:hover {{ text-decoration:underline; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="label">ClearPath-lite / Backend Service</div>
+    <h1>API is <span class="ok">running</span> (tick {tick})</h1>
+    <p>This port serves the simulation REST API. Open the Next.js web interface on port 3000 or inspect endpoints below.</p>
+    <ul>
+      <li><span>Web UI Frontend</span><a href="http://localhost:3000">http://localhost:3000</a></li>
+      <li><span>Interactive API Docs</span><a href="/docs">/docs</a></li>
+      <li><span>Health Check</span><a href="/health">/health</a></li>
+      <li><span>Live State Snapshot</span><a href="/state">/state</a></li>
+      <li><span>Simulation Metrics</span><a href="/metrics">/metrics</a></li>
+      <li><span>Message Bus Log</span><a href="/messages">/messages</a></li>
+    </ul>
+  </div>
+</body>
+</html>"""
+        return HTMLResponse(content=html)
+
+    return {
+        "status": "ok",
+        "service": "clearpath-lite",
+        "version": app.version,
+        "tick": tick,
+        "docs": "/docs",
+        "frontend": "http://localhost:3000",
+        "endpoints": ["/health", "/state", "/metrics", "/messages", "/step", "/reset", "/emergency", "/contact"],
+    }
 
 
 # ------------------------------------------------------------------
