@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import html as html_lib
 import json
 import logging
 import os
@@ -203,6 +204,29 @@ class ContactRequestBody(BaseModel):
 # FastAPI application
 # ---------------------------------------------------------------------------
 
+_DEFAULT_CORS_ORIGINS = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+)
+
+
+def _get_cors_origins() -> List[str]:
+    """Return local development origins merged with comma-separated ALLOWED_ORIGINS."""
+    raw = os.environ.get("ALLOWED_ORIGINS", "")
+    extra = [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+    seen: set[str] = set()
+    origins: List[str] = []
+    for origin in (*_DEFAULT_CORS_ORIGINS, *extra):
+        if origin not in seen:
+            seen.add(origin)
+            origins.append(origin)
+    return origins
+
+
 app = FastAPI(
     title="ClearPath-lite API",
     description="Emergency ambulance preemption & urban traffic management system",
@@ -211,14 +235,8 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-    ],
+    allow_origins=_get_cors_origins(),
+    allow_origin_regex=os.environ.get("ALLOWED_ORIGIN_REGEX") or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -238,6 +256,8 @@ def root_overview(
 ) -> Any:
     """Return an HTML status page for browsers or JSON metadata for API clients."""
     tick = engine.current_tick
+    frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:3000")
+    safe_frontend = html_lib.escape(frontend_url, quote=True)
     accept = request.headers.get("accept", "")
     if "text/html" in accept:
         html = f"""<!doctype html>
@@ -262,9 +282,9 @@ def root_overview(
   <div class="card">
     <div class="label">ClearPath-lite / Backend Service</div>
     <h1>API is <span class="ok">running</span> (tick {tick})</h1>
-    <p>This port serves the simulation REST API. Open the Next.js web interface on port 3000 or inspect endpoints below.</p>
+    <p>This port serves the simulation REST API. Open the Next.js web interface or inspect endpoints below.</p>
     <ul>
-      <li><span>Web UI Frontend</span><a href="http://localhost:3000">http://localhost:3000</a></li>
+      <li><span>Web UI Frontend</span><a href="{safe_frontend}">{safe_frontend}</a></li>
       <li><span>Interactive API Docs</span><a href="/docs">/docs</a></li>
       <li><span>Health Check</span><a href="/health">/health</a></li>
       <li><span>Live State Snapshot</span><a href="/state">/state</a></li>
@@ -282,7 +302,7 @@ def root_overview(
         "version": app.version,
         "tick": tick,
         "docs": "/docs",
-        "frontend": "http://localhost:3000",
+        "frontend": frontend_url,
         "endpoints": ["/health", "/state", "/metrics", "/messages", "/step", "/reset", "/emergency", "/contact"],
     }
 

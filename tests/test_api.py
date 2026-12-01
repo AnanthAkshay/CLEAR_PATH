@@ -9,7 +9,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from clearpath.agents.tokens import issue_token
-from clearpath.api.server import app, create_engine
+from clearpath.api.server import _get_cors_origins, app, create_engine
 from clearpath.config import load_config
 
 
@@ -193,3 +193,11 @@ def test_root_endpoint(client: TestClient) -> None:
     assert res_html.status_code == 200
     assert "ClearPath-lite" in res_html.text
     assert "/docs" in res_html.text
+
+
+def test_cors_origins_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://clear-path.vercel.app/, https://demo.example.com ")
+    origins = _get_cors_origins()
+    assert "http://localhost:3000" in origins
+    assert "https://clear-path.vercel.app" in origins
+    assert "https://demo.example.com" in origins
