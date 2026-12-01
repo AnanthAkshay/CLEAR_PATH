@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: clearpath-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m uvicorn clearpath.api.server:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: ALLOWED_ORIGIN_REGEX
+        value: https://.*\.vercel\.app
+      - key: ALLOWED_ORIGINS
+        value: ""
+      - key: FRONTEND_URL
+        value: http://localhost:3000
