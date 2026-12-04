@@ -81,14 +81,14 @@ Seed: `{summary_data['seed']}` | Demand: `{summary_data['demand']}`
 
 | Metric | Baseline (Preemption OFF) | ClearPath (Preemption ON) | Improvement / Delta |
 |---|:---:|:---:|:---:|
-| **Ambulance Travel Time** | {emergency['ambulance_time_baseline']:.1f} s | {emergency['ambulance_time_clearpath']:.1f} s | **-{emergency['ambulance_time_baseline'] - emergency['ambulance_time_clearpath']:.1f} s ({emergency['improvement_pct']:.1f}%)** |
+| **Ambulance Travel Time** | {run_emergency._fmt(emergency['ambulance_time_baseline'], ' s')} | {run_emergency._fmt(emergency['ambulance_time_clearpath'], ' s')} | {run_emergency._delta(emergency['ambulance_time_baseline'], emergency['ambulance_time_clearpath'], ' s')} |
 | **Ambulance Stops** | {emergency['ambulance_stops_baseline']} | {emergency['ambulance_stops_clearpath']} | -{emergency['ambulance_stops_baseline'] - emergency['ambulance_stops_clearpath']} stops |
-| **Cross-Traffic Delay (avg)** | {emergency['cross_delay_avg_s']:.1f} s | {emergency['cross_delay_avg_s']:.1f} s | 0.0 s |
-| **Cross-Traffic Delay (p95)** | {emergency['cross_delay_p95_s']:.1f} s | {emergency['cross_delay_p95_s']:.1f} s | 0.0 s |
+| **Cross-Traffic Delay (avg)** | {run_emergency._fmt(emergency['baseline']['cross_delay_observed_mean_s'], ' s')} | {run_emergency._fmt(emergency['clearpath']['cross_delay_observed_mean_s'], ' s')} | {run_emergency._delta(emergency['baseline']['cross_delay_observed_mean_s'], emergency['clearpath']['cross_delay_observed_mean_s'], ' s')} |
+| **Cross-Traffic Delay (p95)** | {run_emergency._fmt(emergency['baseline']['cross_delay_observed_p95_s'], ' s')} | {run_emergency._fmt(emergency['clearpath']['cross_delay_observed_p95_s'], ' s')} | {run_emergency._delta(emergency['baseline']['cross_delay_observed_p95_s'], emergency['clearpath']['cross_delay_observed_p95_s'], ' s')} |
 | **Max Queue Length** | {emergency['max_queue_baseline']} veh | {emergency['max_queue_clearpath']} veh | {emergency['max_queue_clearpath'] - emergency['max_queue_baseline']} veh |
-| **Recovery Duration (avg)** | — | {emergency['recovery_time_avg_s']:.1f} s | Standard recovery cycle |
+| **Recovery Duration (avg)** | — | {run_emergency._fmt(emergency['recovery_time_avg_s'], ' s')} | Observed junction recovery |
 | **Messages Exchanged** | {emergency['baseline'].get('negotiation_messages_sent', 0)} | {emergency['messages_exchanged']} | Inter-junction coordination |
-| **Throughput @ Recovery+60s** | {emergency['baseline_throughput_at_recovery']:.3f} veh/t | {emergency['clearpath_throughput_at_recovery']:.3f} veh/t | {emergency['throughput_recovery_ratio'] * 100.0:.1f}% of baseline |
+| **Civilian throughput in first 60 s after arrival (veh/tick)** | {run_emergency._fmt(emergency['baseline_throughput_at_recovery'])} | {run_emergency._fmt(emergency['clearpath_throughput_at_recovery'])} | Ratio {run_emergency._fmt(emergency['throughput_recovery_ratio'])} |
 
 ---
 
@@ -116,7 +116,7 @@ Seed: `{summary_data['seed']}` | Demand: `{summary_data['demand']}`
         f.write(md_content)
 
 
-def run(seed: int = 42, demand: str = "med") -> Dict[str, Any]:
+def run(seed: int = 42, demand: str = "med", results_dir: Path | None = None) -> Dict[str, Any]:
     """Execute all benchmark scenarios in series and write comprehensive reports.
 
     Parameters
@@ -149,8 +149,9 @@ def run(seed: int = 42, demand: str = "med") -> Dict[str, Any]:
 
     # 4. Compile Checklist
     chk_normal = res_normal.get("status") == "PASS" and res_normal.get("preempted_signals") == 0
-    chk_faster = res_emergency.get("ambulance_time_clearpath", 999) < res_emergency.get("ambulance_time_baseline", 0)
-    chk_recovered = res_emergency.get("throughput_recovery_ratio", 0) >= 0.90
+    chk_faster = res_emergency["improvement_pct"] is not None and res_emergency["improvement_pct"] > 0
+    ratio = res_emergency["throughput_recovery_ratio"]
+    chk_recovered = ratio is not None and ratio >= 0.90
     chk_attacks = (
         res_spoofed.get("attacks_blocked") == res_spoofed.get("attacks_total") == 6
         and res_spoofed.get("legitimate_allowed") == 1
@@ -168,13 +169,13 @@ def run(seed: int = 42, demand: str = "med") -> Dict[str, Any]:
             "id": "CHK-02",
             "title": "Emergency ambulance travel time improvement",
             "passed": chk_faster,
-            "details": f"ClearPath={res_emergency['ambulance_time_clearpath']:.1f}s vs Baseline={res_emergency['ambulance_time_baseline']:.1f}s (-{res_emergency['improvement_pct']:.1f}%)",
+            "details": f"ClearPath={run_emergency._fmt(res_emergency['ambulance_time_clearpath'], ' s')} vs baseline {run_emergency._fmt(res_emergency['ambulance_time_baseline'], ' s')}",
         },
         {
             "id": "CHK-03",
-            "title": "Network throughput recovery within recovery_s + 60s",
+            "title": "Civilian throughput in the 60 seconds after ambulance arrival",
             "passed": chk_recovered,
-            "details": f"Recovered to {res_emergency['throughput_recovery_ratio'] * 100.0:.1f}% of baseline throughput",
+            "details": f"Post-arrival throughput ratio: {run_emergency._fmt(ratio)}",
         },
         {
             "id": "CHK-04",
@@ -193,7 +194,7 @@ def run(seed: int = 42, demand: str = "med") -> Dict[str, Any]:
     all_passed = all(item["passed"] for item in checklist)
 
     # 5. Save Summaries
-    results_dir = REPO_ROOT / "results"
+    results_dir = results_dir if results_dir is not None else REPO_ROOT / "results"
     summary_data = {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "seed": seed,

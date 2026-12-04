@@ -1,300 +1,154 @@
-"use client";
+﻿"use client";
 
-import { useState } from "react";
-import { MetricChart } from "./MetricChart";
-import { HairlineGrid, SectionLabel, Stat, Tag } from "./primitives";
-import {
-  NORMAL_DEMAND,
-  PROJECT_FACTS,
-  SCENARIO_EMERGENCY,
-  SEED_SUMMARY,
-  SEED_SWEEP,
-  THREE_WAY,
-} from "@/lib/results";
+import { useEffect, useRef, useState } from "react";
+import { liveApi } from "@/lib/api";
+import type { BenchmarkData, BenchmarkRow } from "@/lib/inspection";
 
 const METRICS = [
-  {
-    key: "travel",
-    label: "Travel time",
-    caption: "AMBULANCE_TRAVEL_TIME_S / LOWER IS BETTER",
-    get: (index: number) => THREE_WAY[index].travelTimeS,
-    format: (value: number) => `${value.toFixed(0)} s`,
-    max: 111,
-  },
-  {
-    key: "stops",
-    label: "Stops",
-    caption: "AMBULANCE_STOPS / LOWER IS BETTER",
-    get: (index: number) => THREE_WAY[index].stops,
-    format: (value: number) => `${value.toFixed(0)} stops`,
-    max: 7,
-  },
-  {
-    key: "improvement",
-    label: "Improvement",
-    caption: "AMBULANCE_IMPROVEMENT_PCT / HIGHER IS BETTER",
-    get: (index: number) => THREE_WAY[index].improvementPct,
-    format: (value: number) => `${value.toFixed(1)}%`,
-    max: 61.8,
-  },
+  ["ambulance_travel_time_s", "Completed ambulance travel", "s"],
+  ["ambulance_trip_completion_rate", "Emergency completion rate", "%"],
+  ["ambulance_stopped_time_s", "Ambulance stopped time", "s"],
+  ["civilian_wait_mean_s", "Mean civilian wait", "s"],
+  ["civilian_wait_p95_s", "Civilian wait p95", "s"],
+  ["network_mean_queue", "Mean approach queue", "vehicles"],
+  ["network_max_queue", "Maximum approach queue", "vehicles"],
+  ["network_throughput", "Network throughput", "vehicles/tick"],
+  ["post_emergency_recovery_mean_s", "Observed recovery time", "s"],
+  ["signal_safety_violations", "Conflicting-green junction-ticks", ""],
+  ["runtime_wall_s", "Evaluation wall time", "s"],
+  ["training_cpu_s", "Training CPU time", "s"],
 ] as const;
 
+type Metric = (typeof METRICS)[number][0];
+const SELECT = "min-h-10 border border-hairline bg-raised px-3 py-2 text-sm text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal";
+
+function readRows(value: unknown): BenchmarkRow[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 60000) {
+    throw new Error("Expected the nonempty summary.json array from a CLEAR_PATH benchmark.");
+  }
+  for (const row of value) {
+    const numberOrMissing = (key: string) => row[key] === null || (typeof row[key] === "number" && Number.isFinite(row[key]));
+    if (!row || !["case", "arm", "metric"].every((key) => typeof row[key] === "string")
+      || !["mean", "sd", "ci95_low", "ci95_high"].every(numberOrMissing)
+      || ![row.n, row.total_runs].every((count) => Number.isInteger(count) && count >= 0)) {
+      throw new Error("The file contains rows that do not match the benchmark schema.");
+    }
+  }
+  const rows = value as BenchmarkRow[];
+  if (!rows.some((row) => METRICS.some(([metric]) => metric === row.metric))) {
+    throw new Error("No supported metrics found in the benchmark file.");
+  }
+  return rows;
+}
+
 export function BenchmarksView() {
-  const [metric, setMetric] = useState<(typeof METRICS)[number]["key"]>("travel");
-  const active = METRICS.find((entry) => entry.key === metric) ?? METRICS[0];
+  const [data, setData] = useState<BenchmarkData | null>(null);
+  const [caseId, setCaseId] = useState("");
+  const [metric, setMetric] = useState<Metric>("ambulance_travel_time_s");
+  const imported = useRef(false);
+  const [status, setStatus] = useState("Reading saved benchmark…");
+
+  useEffect(() => {
+    let active = true;
+    liveApi.evaluation().then((response) => {
+      const rows = readRows(response.rows);
+      if (active && !imported.current) {
+        setData({ ...response, rows });
+        setCaseId(rows[0].case);
+        setStatus("");
+      }
+    }).catch(() => {
+      if (active) setStatus((current) => current === "Reading saved benchmark…" ? "No benchmark is available from the API. Load a saved summary.json." : current);
+    });
+    return () => { active = false; };
+  }, []);
+
+  async function importFile(file: File) {
+    try {
+      if (file.size > 12_000_000) throw new Error("Choose a benchmark summary smaller than 12 MB.");
+      const rows = readRows(JSON.parse(await file.text()));
+      imported.current = true;
+      setData({ source: file.name, evaluation_seeds: [], rows });
+      setCaseId(rows[0].case);
+      setStatus("");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Unable to read the benchmark file.");
+    }
+  }
+
+  const cases = [...new Set(data?.rows.map((row) => row.case))];
+  const rows = data?.rows.filter((row) => row.case === caseId && row.metric === metric) ?? [];
+  const completion = new Map(data?.rows.filter((row) => row.case === caseId && row.metric === "ambulance_trip_completion_rate")
+    .map((row) => [row.arm, row.mean]) ?? []);
+  const [, metricLabel, unit] = METRICS.find(([key]) => key === metric) ?? METRICS[0];
+  const format = (value: number | null) => value == null ? "Unavailable"
+    : `${(unit === "%" ? value * 100 : value).toFixed(2)}${unit === "%" ? "%" : unit ? ` ${unit}` : ""}`;
+  const max = metric === "ambulance_trip_completion_rate" ? 1 : Math.max(...rows.map((row) => row.mean ?? 0), 0.001);
 
   return (
-    <div className="shell py-16">
-      <div className="flex flex-wrap items-end justify-between gap-6">
-        <div>
-          <SectionLabel index="04">Benchmarks</SectionLabel>
-          <h1 className="mt-5 max-w-[22ch] font-display text-[clamp(2.4rem,5vw,4rem)] leading-[0.95] text-ink">
-            Three policies, one deterministic grid.
-          </h1>
-        </div>
-        <p className="max-w-[40ch] text-sm leading-relaxed text-muted">
-          Fixed-time cycling, rule-based green waves, and the learned Q-network — evaluated on the
-          same 3x3 grid, 160 ticks, seed 42. Values are transcribed from{" "}
-          <code className="font-mono text-ink">docs/RESULTS.md</code>.
+    <main className="shell py-12 text-ink">
+      <header className="border-b border-hairline pb-5">
+        <h1 className="font-display text-4xl leading-tight sm:text-5xl">Research evaluation</h1>
+        <p className="mt-2 max-w-[66ch] text-sm leading-relaxed text-muted">
+          Compare recorded policy runs within one scenario. Read completed-trip travel alongside completion rate.
         </p>
+      </header>
+
+      <div className="mt-4 flex flex-wrap items-end gap-3">
+        {data && <>
+          <label className="grid gap-1 text-xs text-muted">Scenario
+            <select className={SELECT} value={caseId} onChange={(event) => setCaseId(event.target.value)}>
+              {cases.map((name) => <option key={name} value={name}>{name.replaceAll("_", " ")}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1 text-xs text-muted">Metric
+            <select className={SELECT} value={metric} onChange={(event) => setMetric(event.target.value as Metric)}>
+              {METRICS.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+            </select>
+          </label>
+        </>}
+        <label className="grid gap-1 text-xs text-muted">Benchmark summary file
+          <input className="max-w-full text-sm text-ink file:mr-2 file:min-h-10 file:border file:border-hairline file:bg-raised file:px-3 file:text-ink focus-visible:outline focus-visible:outline-signal"
+            type="file" accept=".json,application/json" onChange={(event) => { if (event.target.files?.[0]) void importFile(event.target.files[0]); }} />
+        </label>
       </div>
-
-      <div className="relative mt-12 border-y border-hairline py-10">
-        <HairlineGrid className="opacity-20" />
-        <div className="relative flex flex-wrap items-center justify-between gap-4">
-          <SectionLabel>{active.caption}</SectionLabel>
-          <div className="flex gap-px border border-hairline bg-hairline">
-            {METRICS.map((option) => (
-              <button
-                key={option.key}
-                type="button"
-                onClick={() => setMetric(option.key)}
-                aria-pressed={metric === option.key}
-                className={`bg-bg px-3 py-2 font-mono text-[0.58rem] uppercase tracking-[0.1em] transition-colors duration-500 ease-instrument ${
-                  metric === option.key ? "text-emergency" : "text-muted hover:text-ink"
-                }`}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="relative mt-8 space-y-6">
-          {THREE_WAY.map((row, index) => {
-            const value = active.get(index);
-            return (
-              <div key={row.key} className="grid grid-cols-[88px_1fr_84px] items-center gap-4">
-                <div>
-                  <span className="mono-label text-[0.58rem]">{row.short}</span>
-                </div>
-                <div className="relative h-2.5 border border-hairline">
-                  <div
-                    className="h-full"
-                    style={{
-                      width: `${Math.max(1.5, (value / active.max) * 100)}%`,
-                      background: row.key === "rl" ? "var(--signal)" : "var(--emergency)",
-                      opacity: row.key === "baseline" ? 0.45 : row.key === "rules" ? 0.7 : 1,
-                      transition: "width 0.8s cubic-bezier(0.16,1,0.3,1)",
-                    }}
-                  />
-                </div>
-                <div className="text-right font-mono text-sm tabular-nums text-ink">
-                  {active.format(value)}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="mt-12 grid gap-10 md:grid-cols-3">
-        <Stat label="RL travel time" value="39" unit="s" note="3-way evaluation, 3x3 grid, seed 42." />
-        <Stat label="Improvement vs baseline" value="+61.8" unit="%" note="Rules reach +30.4% on the same run." />
-        <Stat label="Safety violations" value="0" unit="across 114 tests" note="Action masking removes illegal switches before selection." />
-      </div>
-
-      <section className="mt-16 border-t border-hairline pt-10">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <SectionLabel index="05">Seed sweep</SectionLabel>
-            <h2 className="mt-4 font-display text-[clamp(1.8rem,3vw,2.4rem)] text-ink">
-              Five seeds, same direction.
-            </h2>
-          </div>
-          <div className="flex gap-6 font-mono text-[0.62rem] text-muted">
-            <span>
-              mean <span className="text-signal">+{SEED_SUMMARY.meanImprovementPct}%</span>
-            </span>
-            <span>σ {SEED_SUMMARY.stdDevPct}%</span>
-            <span>
-              {SEED_SUMMARY.positiveSeeds}/{SEED_SUMMARY.totalSeeds} positive
-            </span>
-          </div>
-        </div>
-
-        <div className="mt-8 grid gap-10 lg:grid-cols-2">
-          <div>
-            <div className="mono-label mb-3">TRAVEL TIME BY SEED</div>
-            <MetricChart
-              series={[
-                {
-                  label: "Baseline (preemption off)",
-                  color: "#8A8F98",
-                  values: SEED_SWEEP.map((row) => row.baselineS),
-                  dashed: true,
-                },
-                {
-                  label: "ClearPath",
-                  color: "#2BE38A",
-                  values: SEED_SWEEP.map((row) => row.clearpathS),
-                },
-              ]}
-              yLabel="Travel time (s)"
-              xLabel="seed index"
-              format={(value) => `${value.toFixed(0)}`}
-            />
-          </div>
-          <div>
-            <div className="mono-label mb-3">IMPROVEMENT PER SEED</div>
-            <MetricChart
-              series={[
-                {
-                  label: "Improvement",
-                  color: "#FF4D2E",
-                  values: SEED_SWEEP.map((row) => row.improvementPct),
-                },
-              ]}
-              yLabel="Improvement (%)"
-              xLabel="seed index"
-              format={(value) => `${value.toFixed(0)}%`}
-              showArea
-              zeroBased
-            />
-          </div>
-        </div>
-
-        <div className="mt-8 overflow-x-auto">
-          <table className="w-full min-w-[520px] border-collapse text-left">
-            <thead>
-              <tr>
-                {["SEED", "BASELINE (S)", "CLEARPATH (S)", "IMPROVEMENT"].map((heading) => (
-                  <th
-                    key={heading}
-                    className="border-b border-hairline py-2 pr-4 font-mono text-[0.56rem] font-normal uppercase tracking-[0.14em] text-muted"
-                  >
-                    {heading}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {SEED_SWEEP.map((row) => (
-                <tr key={row.seed}>
-                  <td className="border-b border-hairline py-2.5 pr-4 font-mono text-[0.7rem] text-ink">
-                    {row.seed}
-                  </td>
-                  <td className="border-b border-hairline py-2.5 pr-4 font-mono text-[0.7rem] text-muted">
-                    {row.baselineS.toFixed(1)}
-                  </td>
-                  <td className="border-b border-hairline py-2.5 pr-4 font-mono text-[0.7rem] text-ink">
-                    {row.clearpathS.toFixed(1)}
-                  </td>
-                  <td className="border-b border-hairline py-2.5 pr-4 font-mono text-[0.7rem] text-signal">
-                    +{row.improvementPct.toFixed(2)}%
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="mt-16 border-t border-hairline pt-10">
-        <SectionLabel index="06">Scenario 2 / Normal traffic</SectionLabel>
-        <div className="mt-6 grid gap-10 lg:grid-cols-2">
-          <div>
-            <div className="mono-label mb-2 flex items-center justify-between">
-              <span>PREEMPTION OFF VS ON</span>
-              <Tag tone="accept">-68.5%</Tag>
+      {status && <p role="status" className="mt-5 text-sm text-muted">{status}</p>}
+      {data && (
+        <section className="mt-8" aria-label={metricLabel}>
+          <h2 className="text-lg font-semibold">{metricLabel}</h2>
+          <p className="mt-1 break-words text-xs text-muted">
+            Source {data.source}{data.evaluation_seeds.length > 0 && ` · evaluation seeds ${data.evaluation_seeds.join(", ")}`}
+          </p>
+          {!rows.length ? <p className="mt-4 text-sm text-muted">This metric was not recorded for the selected scenario.</p> : (
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-y border-hairline text-xs text-muted">
+                  <tr><th className="py-3 pr-2">Policy</th><th className="min-w-28 px-2 sm:min-w-36 sm:px-3">Mean</th><th className="px-2 sm:px-3">Observed runs</th><th className="hidden px-3 sm:table-cell">95% interval</th><th className="hidden pl-3 sm:table-cell">Completion</th></tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr key={row.arm} className="border-b border-hairline">
+                      <th scope="row" className="py-3 pr-3 text-xs font-medium">{row.arm.replaceAll("_", " ")}</th>
+                      <td className="px-3 py-3 font-mono text-xs tabular-nums">
+                        {format(row.mean)}
+                        <span className="mt-1 block text-muted sm:hidden">95% interval {row.ci95_low == null || row.ci95_high == null ? "unavailable" : `${format(row.ci95_low)} – ${format(row.ci95_high)}`}</span>
+                        {metric !== "ambulance_trip_completion_rate" && <span className="mt-1 block text-muted sm:hidden">Completion {completion.get(row.arm) == null ? "unavailable" : `${(completion.get(row.arm)! * 100).toFixed(1)}%`}</span>}
+                        {row.mean != null && <div aria-hidden className="mt-2 h-1.5 bg-raised"><div className="h-full bg-signal" style={{ width: `${Math.max(0, row.mean / max * 100)}%` }} /></div>}
+                      </td>
+                      <td className="px-2 font-mono text-xs sm:px-3">{row.n}/{row.total_runs}</td>
+                      <td className="hidden px-3 font-mono text-xs sm:table-cell">{row.ci95_low == null || row.ci95_high == null ? "Unavailable" : `${format(row.ci95_low)} – ${format(row.ci95_high)}`}</td>
+                      <td className="hidden pl-3 font-mono text-xs sm:table-cell">{completion.get(row.arm) == null ? "Unavailable" : `${(completion.get(row.arm)! * 100).toFixed(1)}%`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <table className="w-full border-collapse text-left">
-              <thead>
-                <tr>
-                  {["METRIC", "BASELINE", "CLEARPATH"].map((heading) => (
-                    <th
-                      key={heading}
-                      className="border-b border-hairline py-2 pr-3 font-mono text-[0.54rem] font-normal uppercase tracking-[0.12em] text-muted"
-                    >
-                      {heading}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="font-mono text-[0.7rem]">
-                {[
-                  ["ambulance_travel_time_s", SCENARIO_EMERGENCY.baseline.ambulance_travel_time_s.toFixed(1), SCENARIO_EMERGENCY.clearpath.ambulance_travel_time_s.toFixed(1)],
-                  ["ambulance_stops", String(SCENARIO_EMERGENCY.baseline.ambulance_stops), String(SCENARIO_EMERGENCY.clearpath.ambulance_stops)],
-                  ["ambulance_stopped_time_s", SCENARIO_EMERGENCY.baseline.ambulance_stopped_time_s.toFixed(1), SCENARIO_EMERGENCY.clearpath.ambulance_stopped_time_s.toFixed(1)],
-                  ["network_throughput", SCENARIO_EMERGENCY.baseline.network_throughput.toFixed(1), SCENARIO_EMERGENCY.clearpath.network_throughput.toFixed(1)],
-                  ["network_avg_speed_mps", SCENARIO_EMERGENCY.baseline.network_avg_speed_mps.toFixed(1), SCENARIO_EMERGENCY.clearpath.network_avg_speed_mps.toFixed(1)],
-                  ["messages exchanged", String(SCENARIO_EMERGENCY.messages.baseline), String(SCENARIO_EMERGENCY.messages.clearpath)],
-                ].map(([label, baseline, clearpath]) => (
-                  <tr key={label}>
-                    <td className="border-b border-hairline py-2 pr-3 text-muted">{label}</td>
-                    <td className="border-b border-hairline py-2 pr-3 text-muted">{baseline}</td>
-                    <td className="border-b border-hairline py-2 pr-3 text-ink">{clearpath}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <p className="mono-label mt-3 text-[0.52rem]">
-              RECOVERY {SCENARIO_EMERGENCY.clearpath.recovery_duration_s.toFixed(0)} S · THROUGHPUT{" "}
-              {(SCENARIO_EMERGENCY.clearpath.throughput_recovery_ratio * 100).toFixed(1)}% OF BASELINE
-            </p>
-          </div>
-
-          <div>
-            <div className="mono-label mb-2">NORMAL TRAFFIC / 600 TICKS</div>
-            <table className="w-full border-collapse text-left">
-              <thead>
-                <tr>
-                  {["DEMAND", "THROUGHPUT", "AVG SPEED", "MAX QUEUE"].map((heading) => (
-                    <th
-                      key={heading}
-                      className="border-b border-hairline py-2 pr-3 font-mono text-[0.54rem] font-normal uppercase tracking-[0.12em] text-muted"
-                    >
-                      {heading}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="font-mono text-[0.7rem]">
-                {NORMAL_DEMAND.map((row) => (
-                  <tr key={row.demand}>
-                    <td className="border-b border-hairline py-2.5 pr-3 text-ink">
-                      {row.demand} <span className="text-muted">λ={row.lambda}</span>
-                    </td>
-                    <td className="border-b border-hairline py-2.5 pr-3 text-muted">
-                      {row.throughput.toFixed(3)}
-                    </td>
-                    <td className="border-b border-hairline py-2.5 pr-3 text-muted">
-                      {row.avgSpeed.toFixed(2)} m/s
-                    </td>
-                    <td className="border-b border-hairline py-2.5 pr-3 text-muted">
-                      {row.maxQueue}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <p className="mt-3 text-xs leading-relaxed text-muted">
-              Gridlock ticks stay at zero across all three demand levels. Mean improvement across the
-              five seeds is +{PROJECT_FACTS.meanImprovementPct}%.
-            </p>
-          </div>
-        </div>
-      </section>
-    </div>
+          )}
+          <p className="mt-4 max-w-[72ch] text-xs leading-relaxed text-muted">
+            Intervals are seed-level bootstrap estimates from the saved experiment. Small smoke runs verify the pipeline and can produce sparse intervals.
+          </p>
+        </section>
+      )}
+    </main>
   );
 }

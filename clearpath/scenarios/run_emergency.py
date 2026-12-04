@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import logging
 import sys
-import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -75,14 +74,19 @@ def _execute_run(
     ticks: int,
     preemption_enabled: bool,
     baseline_metrics: Optional[Any] = None,
+    junction_policy: str = "rule",
+    config: Optional[Any] = None,
+    rl_model: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Execute one simulation pass with or without signal preemption."""
-    config = load_config(seed=seed, max_ticks=ticks)
+    config = config or load_config(seed=seed, max_ticks=ticks)
     engine = ClearPathEngine(
         config,
         preemption_enabled=preemption_enabled,
         demand_level=demand,
         baseline=baseline_metrics,
+        junction_policy=junction_policy,
+        rl_model=rl_model,
     )
 
     request_result: Optional[Dict[str, Any]] = None
@@ -92,7 +96,7 @@ def _execute_run(
 
         # Submit emergency preemption request at AMB_SPAWN_TICK
         if t == AMB_SPAWN_TICK and request_result is None:
-            nonce = str(uuid.uuid4())
+            nonce = f"evaluation-{seed}-{t}"
             token = issue_token(AMB_ID, nonce, float(t), config.hmac_secret)
             req = PreemptionRequest(
                 vehicle_id=AMB_ID,
@@ -171,27 +175,24 @@ def run(seed: int = 42, demand: str = "med", ticks: int = 300) -> Dict[str, Any]
 
     # Recovery durations
     recovery_times_map = cp_summary.get("recovery_times", {})
-    all_rec_times: List[float] = [t for times in recovery_times_map.values() for t in times]
-    avg_recovery_s = sum(all_rec_times) / max(1, len(all_rec_times)) if all_rec_times else float(cp_engine.config.recovery_s)
+    avg_recovery_s = cp_summary["post_emergency_recovery_mean_s"]
 
-    # 4. Throughput recovery evaluation within recovery_s + 60 s
-    arrival_tick = AMB_SPAWN_TICK + int(cp_travel) if cp_travel is not None else 60
-    eval_tick = min(ticks, arrival_tick + cp_engine.config.recovery_s + 60)
+    # Compare civilian completions over the same fixed window in both arms.
+    dt = cp_engine.config.tick_seconds
+    arrival_tick = cp_engine.sim.completed_ambulances.get(AMB_ID)
+    window_ticks = max(1, round(60 / dt))
+    eval_tick = arrival_tick + window_ticks if arrival_tick is not None else None
+    base_tp_eval = cp_tp_eval = throughput_ratio = None
+    if eval_tick is not None and eval_tick <= ticks:
+        base_ts = base_summary["ts_civilian_completed"]
+        cp_ts = cp_summary["ts_civilian_completed"]
+        base_tp_eval = (base_ts[eval_tick - 1] - base_ts[arrival_tick - 1]) / window_ticks
+        cp_tp_eval = (cp_ts[eval_tick - 1] - cp_ts[arrival_tick - 1]) / window_ticks
+        if base_tp_eval > 0:
+            throughput_ratio = cp_tp_eval / base_tp_eval
 
-    base_ts = base_summary.get("ts_completed", [])
-    cp_ts = cp_summary.get("ts_completed", [])
-
-    base_comp_eval = base_ts[eval_tick - 1] if len(base_ts) >= eval_tick else base_ts[-1]
-    cp_comp_eval = cp_ts[eval_tick - 1] if len(cp_ts) >= eval_tick else cp_ts[-1]
-
-    base_tp_eval = base_comp_eval / max(1, eval_tick)
-    cp_tp_eval = cp_comp_eval / max(1, eval_tick)
-
-    # Assertions
-    is_faster = (cp_travel is not None and base_travel is not None and cp_travel < base_travel)
-    throughput_ratio = cp_tp_eval / max(1e-6, base_tp_eval)
-    # Network recovers to within 10% of baseline throughput (i.e. cp_tp >= 0.90 * base_tp)
-    is_recovered = throughput_ratio >= 0.90
+    is_faster = cp_travel is not None and base_travel is not None and cp_travel < base_travel
+    is_recovered = throughput_ratio is not None and throughput_ratio >= 0.90
 
     # 5. Print Comparison Table
     sep = "=" * 66
@@ -213,30 +214,19 @@ def run(seed: int = 42, demand: str = "med", ticks: int = 300) -> Dict[str, Any]
     print(row("Ambulance stops", base_stops, cp_stops))
     print(row("Ambulance stopped time", base_summary.get("ambulance_stopped_time_s"), cp_summary.get("ambulance_stopped_time_s"), " s"))
     print(div)
-    print(row("Cross-traffic delay (avg)", base_summary.get("cross_delay_avg_s", 0.0), cross_avg, " s"))
-    print(row("Cross-traffic delay (p95)", base_summary.get("cross_delay_p95_s", 0.0), cross_p95, " s"))
+    print(row("Cross-traffic delay (avg)", base_summary["cross_delay_observed_mean_s"], cp_summary["cross_delay_observed_mean_s"], " s"))
+    print(row("Cross-traffic delay (p95)", base_summary["cross_delay_observed_p95_s"], cp_summary["cross_delay_observed_p95_s"], " s"))
     print(row("Network max queue", base_max_q, cp_max_q, " veh"))
     print(row("Recovery duration (avg)", "—", avg_recovery_s, " s"))
     print(row("Messages exchanged", base_summary.get("negotiation_messages_sent", 0), messages_sent))
     print(div)
     print(row("Network throughput", base_summary.get("network_throughput"), cp_summary.get("network_throughput"), " veh/t"))
-    print(row("Throughput @ recovery+60s", base_tp_eval, cp_tp_eval, " veh/t"))
+    print(row("Throughput, first 60s after arrival", base_tp_eval, cp_tp_eval, " veh/t"))
     print(row("Network avg speed", base_summary.get("network_avg_speed_mps"), cp_summary.get("network_avg_speed_mps"), " m/s"))
     print(div)
-    print(f"{'Ambulance travel improvement':<32} {imp_pct:.1f}%")
-    print(f"{'Throughput recovery ratio':<32} {throughput_ratio * 100.0:.1f}% of baseline")
+    print(f"{'Ambulance travel improvement':<32} {_fmt(imp_pct, "%")}")
+    print(row("Post-arrival throughput ratio", None, throughput_ratio))
     print(sep)
-
-    # Assert in output
-    print(f"[ASSERT {'PASS' if is_faster else 'FAIL'}] Ambulance is faster: ClearPath={cp_travel:.1f}s < Baseline={base_travel:.1f}s")
-    print(
-        f"[ASSERT {'PASS' if is_recovered else 'FAIL'}] Network recovered to within 10% of baseline throughput "
-        f"at tick {eval_tick} (recovery_s + 60s): ClearPath={cp_tp_eval:.3f} veh/t vs Baseline={base_tp_eval:.3f} veh/t "
-        f"({throughput_ratio * 100.0:.1f}% of baseline)\n"
-    )
-
-    assert is_faster, f"ClearPath ambulance ({cp_travel}s) was not faster than baseline ({base_travel}s)"
-    assert is_recovered, f"Throughput did not recover to within 10% of baseline: ratio was {throughput_ratio:.2%}"
 
     return {
         "status": "PASS" if is_faster and is_recovered else "FAIL",
@@ -252,14 +242,14 @@ def run(seed: int = 42, demand: str = "med", ticks: int = 300) -> Dict[str, Any]
         "cross_delay_p95_s": cross_p95,
         "max_queue_baseline": base_max_q,
         "max_queue_clearpath": cp_max_q,
-        "recovery_time_avg_s": round(avg_recovery_s, 2),
+        "recovery_time_avg_s": round(avg_recovery_s, 2) if avg_recovery_s is not None else None,
         "recovery_times": recovery_times_map,
         "messages_exchanged": messages_sent,
         "improvement_pct": imp_pct,
         "throughput_recovery_eval_tick": eval_tick,
-        "throughput_recovery_ratio": round(throughput_ratio, 4),
-        "baseline_throughput_at_recovery": round(base_tp_eval, 4),
-        "clearpath_throughput_at_recovery": round(cp_tp_eval, 4),
+        "throughput_recovery_ratio": round(throughput_ratio, 4) if throughput_ratio is not None else None,
+        "baseline_throughput_at_recovery": round(base_tp_eval, 4) if base_tp_eval is not None else None,
+        "clearpath_throughput_at_recovery": round(cp_tp_eval, 4) if cp_tp_eval is not None else None,
         "baseline": base_summary,
         "clearpath": cp_summary,
     }

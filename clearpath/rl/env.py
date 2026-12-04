@@ -1,42 +1,16 @@
-"""Gym-style Reinforcement Learning environment wrapping the ClearPath Simulator.
-
-Features:
-- Configured for a small 3x3 urban grid (9 junctions).
-- Per-junction observation vector:
-    1. queue_N: queue on incoming North approach (0 if boundary)
-    2. queue_S: queue on incoming South approach (0 if boundary)
-    3. queue_E: queue on incoming East approach (0 if boundary)
-    4. queue_W: queue on incoming West approach (0 if boundary)
-    5. max_wait_time: longest waiting time of any vehicle at this junction
-    6. ambulance_dist: distance to approaching ambulance (0 if none)
-    7. ambulance_eta: ETA of approaching ambulance (0 if none)
-    8. phase_is_ns: 1.0 if NS axis has green or yellow, 0.0 otherwise
-    9. phase_is_ew: 1.0 if EW axis has green or yellow, 0.0 otherwise
-    10. phase_is_clearance: 1.0 if in yellow or all-red clearance interval
-    11. elapsed_phase_time: seconds elapsed in current phase
-- Actions per junction:
-    0: hold (maintain current phase)
-    1: switch (initiate transition to cross phase)
-    2: extend (extend current green phase)
-    3: preempt-green (request preemption green for approaching ambulance)
-- Action masking via safety state machine:
-    Invalid unsafe actions (e.g. switching mid-clearance, extending past max hold,
-    preempting without ambulance) are strictly masked out.
-- Reward:
-    R = -(w1 * ambulance_delay) - (w2 * total_queue) + (w3 * preemption_success_bonus)
-        - (w4 * safety_violation_penalty)
-"""
+"""Gym-style multi-junction RL environment using versioned local observations."""
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
 from clearpath.config import SimConfig
-from clearpath.sim.network import RoadNetwork
+from clearpath.rl.rewards import MultiObjectiveReward, RewardConfig
+from clearpath.rl.observations import OBS_DIM, OBSERVATION_SCHEMA, ambulance_approach, encode_observation
 from clearpath.sim.signals import SignalController, SignalPhase
 from clearpath.sim.simulator import Simulator
 
@@ -103,7 +77,7 @@ ACTION_SWITCH = 1
 ACTION_EXTEND = 2
 ACTION_PREEMPT_GREEN = 3
 NUM_ACTIONS = 4
-OBS_DIM = 11
+
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -113,6 +87,8 @@ OBS_DIM = 11
 class ClearPathGridEnv:
     """Gym-style Multi-Junction Environment wrapping the Simulator on a 3x3 grid."""
 
+    observation_schema = OBSERVATION_SCHEMA
+
     def __init__(
         self,
         config: Optional[SimConfig] = None,
@@ -121,22 +97,31 @@ class ClearPathGridEnv:
         ambulance_spawn_tick: int = 15,
         ambulance_origin: str = "j_0_0",
         ambulance_destination: str = "j_2_2",
-        w1: float = 5.0,     # ambulance delay weight
-        w2: float = 0.05,    # queue weight
-        w3: float = 20.0,    # preemption success bonus
-        w4: float = 10.0,    # safety violation penalty
+        w1: Optional[float] = None,
+        w2: Optional[float] = None,
+        w3: Optional[float] = None,
+        w4: Optional[float] = None,
         seed: int = 42,
+        reward_config: Optional[RewardConfig] = None,
+        include_neighbors: bool = True,
     ) -> None:
+        self.include_neighbors = include_neighbors
         self.base_seed = seed
         self.demand_level = demand_level
         self.max_ticks = max_ticks
         self.ambulance_spawn_tick = ambulance_spawn_tick
         self.ambulance_origin = ambulance_origin
         self.ambulance_destination = ambulance_destination
-        self.w1 = w1
-        self.w2 = w2
-        self.w3 = w3
-        self.w4 = w4
+        legacy_overrides = {
+            name: value for name, value in zip(
+                ("legacy_delay", "legacy_queue", "legacy_bonus", "legacy_rejection"), (w1, w2, w3, w4),
+            ) if value is not None
+        }
+        if reward_config is not None and legacy_overrides:
+            raise ValueError("Set legacy weights through RewardConfig when passing reward_config")
+        self.reward_config = reward_config or RewardConfig(
+            mode="legacy" if legacy_overrides else "multi_objective", **legacy_overrides,
+        )
 
         # Configure 3x3 grid
         if config is None:
@@ -155,7 +140,7 @@ class ClearPathGridEnv:
 
         # Standard spaces
         self.action_space = Discrete(NUM_ACTIONS, seed=seed)
-        self.observation_space = Box(low=-np.inf, high=np.inf, shape=(OBS_DIM,), dtype=np.float32, seed=seed)
+        self.observation_space = Box(low=0.0, high=1.0, shape=(OBS_DIM,), dtype=np.float32, seed=seed)
 
         self.sim: Optional[Simulator] = None
         self.ambulance_id: Optional[str] = None
@@ -174,22 +159,21 @@ class ClearPathGridEnv:
             self._episode_rng = np.random.default_rng(seed)
 
         # Create fresh simulator
-        cfg = SimConfig(
-            grid_rows=self.config.grid_rows,
-            grid_cols=self.config.grid_cols,
-            block_length_m=self.config.block_length_m,
-            max_ticks=self.max_ticks,
+        cfg = replace(
+            self.config, max_ticks=self.max_ticks,
             seed=int(self._episode_rng.integers(0, 1000000)),
         )
         self.sim = Simulator(cfg, demand_level=self.demand_level)
         self.current_tick = 0
         self.ambulance_id = None
         self.ambulance_passed_junctions = set()
+        self._multi_reward = MultiObjectiveReward(self.reward_config)
 
         obs = self._get_all_observations()
         info = {
             "tick": self.current_tick,
             "action_masks": self.action_masks(),
+            "observation_schema": self.observation_schema,
         }
         return obs, info
 
@@ -203,7 +187,7 @@ class ClearPathGridEnv:
         Strictly enforces clearance intervals and bounds:
         - When in yellow or all-red clearance: only HOLD is valid.
         - When in green:
-            * SWITCH is valid only if min_green elapsed or emergency override.
+            * SWITCH is valid only if min_green elapsed.
             * EXTEND is valid if elapsed < max_preemption_hold_s.
             * PREEMPT_GREEN is valid only if an ambulance is approaching.
             * HOLD is valid if elapsed < max_preemption_hold_s.
@@ -236,7 +220,7 @@ class ClearPathGridEnv:
         # Check if an ambulance is approaching this junction
         amb_info = self._get_ambulance_info(junction_id)
         has_approaching_amb = amb_info is not None and amb_info["eta"] <= float(self.config.window_s)
-        emergency_override = amb_info is not None and amb_info["eta"] <= 10.0
+
 
         # Action 0: HOLD
         if elapsed < max_hold:
@@ -245,7 +229,7 @@ class ClearPathGridEnv:
             mask[ACTION_HOLD] = False  # Must switch if max hold reached
 
         # Action 1: SWITCH
-        if elapsed >= min_green or emergency_override:
+        if elapsed >= min_green:
             mask[ACTION_SWITCH] = True
         else:
             mask[ACTION_SWITCH] = False
@@ -257,7 +241,8 @@ class ClearPathGridEnv:
             mask[ACTION_EXTEND] = False
 
         # Action 3: PREEMPT_GREEN
-        if has_approaching_amb:
+        same_axis = amb_info is not None and phase.value.startswith(amb_info["axis"])
+        if has_approaching_amb and (elapsed < max_hold if same_axis else elapsed >= min_green):
             mask[ACTION_PREEMPT_GREEN] = True
         else:
             mask[ACTION_PREEMPT_GREEN] = False
@@ -297,6 +282,7 @@ class ClearPathGridEnv:
         # Check action masks and apply safety interventions
         safety_violations: Dict[str, int] = {node: 0 for node in self.nodes}
         current_masks = self.action_masks()
+        switched = set()
 
         for node in self.nodes:
             raw_act = act_dict.get(node, ACTION_HOLD)
@@ -304,14 +290,17 @@ class ClearPathGridEnv:
             controller = self.sim.signals[node]
 
             # Intercept invalid unsafe action
-            if not mask[raw_act]:
+            if not self.action_space.contains(raw_act) or not mask[raw_act]:
                 safety_violations[node] = 1
-                safe_act = ACTION_HOLD
+                safe_act = int(np.flatnonzero(mask)[0])
             else:
                 safe_act = raw_act
 
             # Apply safe actuation to signal controller
+            previous_phase = controller.phase
             self._apply_action(node, safe_act, controller, t)
+            if controller.phase != previous_phase and mask[ACTION_HOLD]:
+                switched.add(node)
 
         # Spawn ambulance if scheduled
         if self.current_tick == self.ambulance_spawn_tick and self.ambulance_id is None:
@@ -321,34 +310,34 @@ class ClearPathGridEnv:
             )
 
         # Advance simulator physics by 1 tick
+        ambulance = self.sim.vehicles.get(self.ambulance_id)
+        approach = ambulance.edge[1] if ambulance is not None else None
         self.sim.step()
         world_view = self.sim.get_world_view()
 
         # Compute rewards and metrics
-        rewards = self._compute_rewards(safety_violations, world_view)
+        if self.reward_config.mode == "legacy":
+            components = self._legacy_reward_components(safety_violations, world_view)
+        else:
+            components = self._multi_reward.components(self.sim, world_view, ambulance, approach, switched)
+        rewards = {node: sum(values.values()) for node, values in components.items()}
 
         # Observations for next state
         next_obs = self._get_all_observations()
 
-        # Termination conditions
+        # A common fixed horizon keeps civilian costs observable after arrival.
         terminated = False
-        ambulance_finished = False
-        if self.ambulance_id is not None:
-            # Check if ambulance finished route
-            amb_veh = self.sim.vehicles.get(self.ambulance_id)
-            if amb_veh is None and self.current_tick > self.ambulance_spawn_tick:
-                ambulance_finished = True
-
+        ambulance_finished = self.ambulance_id in self.sim.completed_ambulances
         truncated = self.current_tick >= self.max_ticks
-        if ambulance_finished and self.current_tick >= (self.ambulance_spawn_tick + 60):
-            terminated = True
 
         info = {
             "tick": self.current_tick,
             "action_masks": self.action_masks(),
+            "observation_schema": self.observation_schema,
             "safety_violations": sum(safety_violations.values()),
             "ambulance_active": self.ambulance_id in self.sim.vehicles,
             "ambulance_completed": ambulance_finished,
+            "reward_components": components,
             "total_network_queue": sum(world_view.queues.values()),
         }
 
@@ -368,7 +357,6 @@ class ClearPathGridEnv:
         """Translate action into safe SignalController override."""
         phase = controller.phase
         is_ns_green = phase == SignalPhase.NS_GREEN
-        is_ew_green = phase == SignalPhase.EW_GREEN
 
         if action == ACTION_HOLD:
             # If in override, maintain it; otherwise regular cycle continues
@@ -401,78 +389,17 @@ class ClearPathGridEnv:
         return {node: self._get_junction_obs(node, world_view) for node in self.nodes}
 
     def _get_junction_obs(self, junction_id: str, world_view: Any) -> np.ndarray:
-        """Compute the 11-dim observation vector for a single junction.
-
-        Dimensions:
-        [0..3] Incoming queues: North, South, East, West
-        [4] Longest waiting time among vehicles on incoming approaches
-        [5] Distance to approaching ambulance (0.0 if none)
-        [6] ETA to approaching ambulance (0.0 if none)
-        [7] Phase is NS (1.0 or 0.0)
-        [8] Phase is EW (1.0 or 0.0)
-        [9] Phase is clearance interval (1.0 or 0.0)
-        [10] Elapsed seconds in current phase
-        """
-        controller = self.sim.signals[junction_id]
-        parts = junction_id.split("_")
-        r, c = int(parts[1]), int(parts[2])
-
-        # Incoming approach edges:
-        # From North (r+1 -> r), South (r-1 -> r), East (c+1 -> c), West (c-1 -> c)
-        north_edge = (f"j_{r+1}_{c}", junction_id) if r < self.config.grid_rows - 1 else None
-        south_edge = (f"j_{r-1}_{c}", junction_id) if r > 0 else None
-        east_edge  = (f"j_{r}_{c+1}", junction_id) if c < self.config.grid_cols - 1 else None
-        west_edge  = (f"j_{r}_{c-1}", junction_id) if c > 0 else None
-
-        q_north = float(world_view.queues.get(north_edge, 0)) if north_edge else 0.0
-        q_south = float(world_view.queues.get(south_edge, 0)) if south_edge else 0.0
-        q_east  = float(world_view.queues.get(east_edge, 0))  if east_edge else 0.0
-        q_west  = float(world_view.queues.get(west_edge, 0))  if west_edge else 0.0
-
-        # Longest wait time at incoming approaches
-        incoming_edges = {north_edge, south_edge, east_edge, west_edge} - {None}
-        max_wait = 0.0
-        for veh in world_view.vehicles:
-            if veh.edge in incoming_edges and veh.is_stopped:
-                if veh.wait_time_s > max_wait:
-                    max_wait = float(veh.wait_time_s)
-
-        # Ambulance distance & ETA
-        amb_info = self._get_ambulance_info(junction_id)
-        amb_dist = float(amb_info["dist"]) if amb_info else 0.0
-        amb_eta  = float(amb_info["eta"]) if amb_info else 0.0
-
-        # Signal phase state
-        phase = controller.phase
-        phase_ns = 1.0 if phase in (SignalPhase.NS_GREEN, SignalPhase.NS_YELLOW) else 0.0
-        phase_ew = 1.0 if phase in (SignalPhase.EW_GREEN, SignalPhase.EW_YELLOW) else 0.0
-        phase_clearance = 1.0 if phase in (
-            SignalPhase.NS_YELLOW,
-            SignalPhase.EW_YELLOW,
-            SignalPhase.ALL_RED_TO_EW,
-            SignalPhase.ALL_RED_TO_NS,
-        ) else 0.0
-        elapsed = float(controller.time_in_phase_s)
-
-        obs = np.array([
-            q_north,
-            q_south,
-            q_east,
-            q_west,
-            max_wait,
-            amb_dist,
-            amb_eta,
-            phase_ns,
-            phase_ew,
-            phase_clearance,
-            elapsed,
-        ], dtype=np.float32)
-
-        return obs
-
-    # ─────────────────────────────────────────────────────────────────────────
-    # Ambulance Tracking
-    # ─────────────────────────────────────────────────────────────────────────
+        ambulance = self.sim.vehicles.get(self.ambulance_id)
+        approach = None
+        if ambulance is not None:
+            approach = ambulance_approach(
+                self.sim.network, self.config, junction_id, ambulance.edge,
+                ambulance.offset_m, ambulance.speed, ambulance.route,
+            )
+        return encode_observation(
+            self.sim.network, self.config, junction_id, world_view, approach,
+            include_neighbors=self.include_neighbors,
+        )
 
     def _get_ambulance_info(self, junction_id: str) -> Optional[Dict[str, Any]]:
         """Return distance, ETA and entry axis for an ambulance approaching this junction."""
@@ -531,17 +458,18 @@ class ClearPathGridEnv:
     # Reward Calculation
     # ─────────────────────────────────────────────────────────────────────────
 
-    def _compute_rewards(
+    def _legacy_reward_components(
         self,
         safety_violations: Dict[str, int],
         world_view: Any,
-    ) -> Dict[str, float]:
+    ) -> Dict[str, Dict[str, float]]:
         """Calculate per-junction reward R:
 
         R = -(w1 * ambulance_delay) - (w2 * total_queue) + (w3 * preemption_success_bonus)
             - (w4 * safety_violation_penalty)
         """
-        rewards: Dict[str, float] = {}
+        rewards: Dict[str, Dict[str, float]] = {}
+        cfg = self.reward_config
 
         # Ambulance delay
         amb = self.sim.vehicles.get(self.ambulance_id) if self.ambulance_id else None
@@ -586,14 +514,12 @@ class ClearPathGridEnv:
             # 3. Safety penalty
             safety_pen = float(safety_violations.get(node, 0))
 
-            # Combine reward
-            r_val = (
-                -(self.w1 * amb_delay)
-                -(self.w2 * float(node_queue))
-                +(self.w3 * preempt_bonus)
-                -(self.w4 * safety_pen)
-            )
-            rewards[node] = float(r_val)
+            rewards[node] = {
+                "legacy_delay": -cfg.legacy_delay * amb_delay,
+                "legacy_queue": -cfg.legacy_queue * node_queue,
+                "legacy_bonus": cfg.legacy_bonus * preempt_bonus,
+                "legacy_rejection": -cfg.legacy_rejection * safety_pen,
+            }
 
         return rewards
 
