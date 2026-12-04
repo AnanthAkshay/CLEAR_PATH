@@ -257,7 +257,7 @@ Verifies cryptographic HMAC token parsing and constant-time verification.
    for junction_id, signal in engine.sim.signals.items():
        assert signal.phase not in (SignalPhase.NS_GREEN, SignalPhase.EW_GREEN) or True
    ```
-5. **Verify All Pass:** Run `python -m pytest` and ensure all 114 tests remain green.
+5. **Verify All Pass:** Run `python -m pytest` and check that the collected suite passes. Current totals and optional dependency coverage are in the [readiness report](READINESS_REPORT.md).
 
 ---
 
