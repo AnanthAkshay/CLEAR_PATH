@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { PROJECT_FACTS } from "@/lib/results";
 
 export function SiteFooter() {
   return (
@@ -11,11 +10,6 @@ export function SiteFooter() {
             Software-only multi-agent ambulance preemption. Deterministic grid simulator, HMAC-gated
             security, distributed junction negotiation. Runs locally.
           </p>
-          <div className="mono-label mt-6 flex flex-wrap gap-x-6 gap-y-2 text-[0.6rem]">
-            <span>{PROJECT_FACTS.tests} tests</span>
-            <span>{PROJECT_FACTS.safetyViolations} safety violations</span>
-            <span>{PROJECT_FACTS.meanImprovementPct}% mean improvement</span>
-          </div>
         </div>
         <div className="md:col-span-3 md:col-start-7">
           <div className="mono-label">Console</div>
@@ -39,7 +33,7 @@ export function SiteFooter() {
       </div>
       <div className="shell flex flex-wrap items-center justify-between gap-3 border-t border-hairline py-5">
         <span className="mono-label text-[0.55rem]">CLEARPATH-LITE / OPERATIONS SURFACE</span>
-        <span className="mono-label text-[0.55rem]">DATA FROM THE LOCAL ENGINE</span>
+        <span className="mono-label text-[0.55rem]">LOCAL SIMULATION AND BENCHMARKS</span>
       </div>
     </footer>
   );
