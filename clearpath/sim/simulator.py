@@ -7,7 +7,7 @@ and decoupled actuator endpoints for multi-agent controllers.
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 import networkx as nx
@@ -47,6 +47,8 @@ class WorldView:
     queues: Dict[Tuple[str, str], int]
     signals: Dict[str, str]
     densities: Dict[Tuple[str, str], float]
+    signal_elapsed_s: Dict[str, float] = field(default_factory=dict)
+    closed_edges: frozenset[Tuple[str, str]] = frozenset()
 
 
 class Simulator:
@@ -82,6 +84,14 @@ class Simulator:
 
         self.vehicles: Dict[str, Vehicle] = {}
         self.completed_vehicles: int = 0
+        self.ambulance_starts: dict[str, int] = {}
+        self.completed_ambulances: dict[str, int] = {}
+        self.ambulance_crossings_this_tick: dict[str, list[str]] = {}
+        self.closed_edges: set[Tuple[str, str]] = set()
+        self.blocked_exits_this_tick: set[tuple[str, str]] = set()
+        self.civilian_waits: dict[str, float] = {}
+        self.signal_safety_violations = 0
+        self._ambulance_counter = 0
         self.total_wait_time_s: float = 0.0
         self.ambulance_history: List[Dict[str, Any]] = []
 
@@ -90,6 +100,7 @@ class Simulator:
         origin_node: str,
         destination_node: str,
         route: Optional[List[str]] = None,
+        *, vehicle_id: Optional[str] = None,
     ) -> str:
         """Inject an emergency ambulance onto the network.
 
@@ -115,7 +126,8 @@ class Simulator:
         first_edge = (route[0], route[1])
         edge_data = self.network.graph[route[0]][route[1]]
         lanes = edge_data.get("lanes", 1)
-        ambulance_id = f"AMB_{len(self.ambulance_history) + 1}"
+        self._ambulance_counter += 1
+        ambulance_id = vehicle_id or f"AMB_{self._ambulance_counter}"
 
         placed_lane = 0
         candidate_lanes = [1, 0] if lanes > 1 else [0]
@@ -144,11 +156,19 @@ class Simulator:
         )
 
         self.vehicles[ambulance_id] = amb
+        self.ambulance_starts[ambulance_id] = self.current_tick
         return ambulance_id
 
     # -------------------------------------------------------------------------
     # Actuator Interface
     # -------------------------------------------------------------------------
+
+    def close(self) -> None:
+        """The in-process simulator owns no external resources."""
+
+    def update_route(self, vehicle_id: str, remaining_nodes: List[str]) -> None:
+        """Replace the route suffix after the current directed edge."""
+        self.vehicles[vehicle_id].route = list(remaining_nodes)
 
     def force_signal_phase(
         self,
@@ -246,15 +266,25 @@ class Simulator:
         """Advance the simulation world by 1 tick (1 simulated second)."""
         self.current_tick += 1
         dt = float(self.config.tick_seconds)
+        self.ambulance_crossings_this_tick.clear()
+        self.blocked_exits_this_tick.clear()
 
         # 1. Advance signal controllers
         for controller in self.signals.values():
             controller.step(dt)
+            junction = controller.junction_id
+            green_axes = {
+                u.split("_")[2] == junction.split("_")[2]
+                for u in self.network.graph.predecessors(junction)
+                if controller.state_for_approach((u, junction)) == "G"
+            }
+            self.signal_safety_violations += len(green_axes) > 1
 
         # 2. Spawn traffic arrivals
         new_vehicles = self.traffic_gen.generate_step(
             self.current_tick,
             list(self.vehicles.values()),
+            **({"closed_edges": self.closed_edges} if self.closed_edges else {}),
         )
         for v in new_vehicles:
             self.vehicles[v.id] = v
@@ -320,7 +350,7 @@ class Simulator:
                 stop_line_dist: Optional[float] = None
                 if leader is None:
                     can_enter = False
-                    if approach_signal == "G" or (veh.is_ambulance and signal.is_preempted):
+                    if approach_signal == "G":
                         # Signal allows passing; check if downstream edge has space
                         if len(veh.route) > 0:
                             next_node = veh.route[0]
@@ -331,7 +361,7 @@ class Simulator:
                             min_downstream = (
                                 downstream_list[-1].offset_m if downstream_list else float("inf")
                             )
-                            if min_downstream >= (veh.length_m + 3.0):
+                            if next_edge not in self.closed_edges and min_downstream >= (veh.length_m + 3.0):
                                 can_enter = True
                         else:
                             can_enter = True  # Reached final destination
@@ -339,6 +369,10 @@ class Simulator:
                     if not can_enter:
                         stop_line_dist = max_offset_on_edge
 
+                if veh.max_speed == 0:
+                    veh.speed = 0.0
+                    veh.is_stopped = True
+                    continue
                 accel = veh.compute_idm_accel(v0, leader, stop_line_dist, dt)
                 v_tentative = max(0.0, veh.speed + accel * dt)
                 dist_want = v_tentative * dt
@@ -360,9 +394,6 @@ class Simulator:
                 veh.offset_m += dist_actual
 
                 veh.is_stopped = (veh.speed < 0.1)
-                if veh.is_stopped:
-                    veh.wait_time += dt
-                    self.total_wait_time_s += dt
 
         # 5. Process intersection transitions for vehicles reaching the end of their edge
         finished_vehicles: List[str] = []
@@ -373,7 +404,7 @@ class Simulator:
             if veh.offset_m >= (edge_len - 0.6):
                 signal = self.signals[v]
                 signal_state = signal.state_for_approach(veh.edge)
-                can_cross = (signal_state == "G") or (veh.is_ambulance and signal.is_preempted)
+                can_cross = signal_state == "G"
 
                 if can_cross:
                     if len(veh.route) > 0:
@@ -388,24 +419,38 @@ class Simulator:
                         ]
                         min_offset = min((ov.offset_m for ov in target_lane_veh), default=float("inf"))
 
-                        if min_offset >= (veh.length_m + 3.0):
+                        if next_edge not in self.closed_edges and min_offset >= (veh.length_m + 3.0):
                             veh.offset_m = 0.0
                             veh.edge = next_edge
                             veh.lane = next_lane
                             veh.route = veh.route[1:]
+                            if veh.is_ambulance:
+                                self.ambulance_crossings_this_tick.setdefault(veh.id, []).append(v)
                             veh.is_stopped = False
                         else:
+                            self.blocked_exits_this_tick.add(next_edge)
                             veh.offset_m = edge_len - 0.5
                             veh.speed = 0.0
                             veh.is_stopped = True
                     else:
                         finished_vehicles.append(veh.id)
+                        if veh.is_ambulance:
+                            self.ambulance_crossings_this_tick.setdefault(veh.id, []).append(v)
                 else:
                     veh.offset_m = edge_len - 0.5
                     veh.speed = 0.0
                     veh.is_stopped = True
 
+        for veh in self.vehicles.values():
+            if veh.is_stopped:
+                veh.wait_time += dt
+                self.total_wait_time_s += dt
+            if not veh.is_ambulance:
+                self.civilian_waits[veh.id] = self.civilian_waits.get(veh.id, 0.0) + (dt if veh.is_stopped else 0.0)
+
         for v_id in finished_vehicles:
+            if self.vehicles[v_id].is_ambulance:
+                self.completed_ambulances[v_id] = self.current_tick
             del self.vehicles[v_id]
             self.completed_vehicles += 1
 
@@ -479,4 +524,6 @@ class Simulator:
             queues=dict(queues),
             signals=signals_map,
             densities=densities,
+            closed_edges=frozenset(self.closed_edges),
+            signal_elapsed_s={node: ctrl.time_in_phase_s for node, ctrl in self.signals.items()},
         )

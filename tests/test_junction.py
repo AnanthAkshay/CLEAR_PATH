@@ -538,6 +538,21 @@ def test_revocation_mid_hold_yields_yellow_then_all_red() -> None:
     assert actuator.is_green(NS_APPROACH) is True
 
 
+def test_revocation_clears_pending_reservation_and_ignores_older_eta() -> None:
+    config = load_config()
+    actuator = _Actuator(config)
+    agent = _agent(config, actuator)
+    eta = _eta("j_1_0_j_1_1", 20.0)
+    agent.on_message(eta)
+    assert agent._reservation is not None
+
+    agent.on_message(RevokePreemption(vehicle_id="AMB_1", reason="token revoked", ts=1.0))
+    agent.on_message(eta)
+
+    assert agent._reservation is None
+    assert actuator.is_green(NS_APPROACH)
+
+
 def test_overlapping_reservations_rank_by_severity_then_eta() -> None:
     """The stronger claim keeps the junction; the loser is nacked, never both served."""
     config = load_config()

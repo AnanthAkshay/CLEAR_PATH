@@ -32,10 +32,8 @@ Time series
 
 from __future__ import annotations
 
-import math
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 
 # ---------------------------------------------------------------------------
@@ -59,17 +57,6 @@ def _safe_mean(data: List[float]) -> float:
 
 # ---------------------------------------------------------------------------
 # Per-vehicle wait snapshot used for cross-traffic delay
-# ---------------------------------------------------------------------------
-
-@dataclass
-class _WaitSnapshot:
-    vehicle_id: str
-    wait_at_start: float   # wait_time_s when recording started
-    tick_start: int
-
-
-# ---------------------------------------------------------------------------
-# Main collector
 # ---------------------------------------------------------------------------
 
 class MetricsCollector:
@@ -99,10 +86,20 @@ class MetricsCollector:
         # During a preemption window we record extra wait accumulated by civs
         self._preemption_active: bool = False
         self._preemption_start_tick: Optional[int] = None
-        self._wait_snapshots: Dict[str, _WaitSnapshot] = {}
+        self._wait_snapshots: Dict[str, float] = {}
+        self._civilian_waits: Dict[str, float] = {}
+        self._queue_means: List[float] = []
+        self.preemption_durations_s: List[float] = []
+        self.signal_safety_violations = 0
+        self.blocked_exit_link_ticks = 0
+        self.offered_civilian_trips = 0
+        self.rejected_civilian_trips = 0
+        self.unfinished_vehicle_trips = 0
+        self._recovery_started: Dict[str, float] = {}
         self._cross_delay_samples: List[float] = []
 
         # ── network ───────────────────────────────────────────────────────────
+        self._civilian_completed: List[int] = []
         self._completed_vehicles: List[int] = []   # cumulative, per tick
         self._avg_speed_series: List[float] = []
         self._max_queue_series: List[int] = []
@@ -145,7 +142,7 @@ class MetricsCollector:
             if getattr(v, "kind", "") != "ambulance":
                 continue
             vid = v.id
-            if vid not in self._amb_start_tick:
+            if vid not in self._amb_stops:
                 self._amb_start_tick[vid] = t
                 self._amb_stops[vid] = 0
                 self._amb_stopped_time[vid] = 0.0
@@ -153,16 +150,20 @@ class MetricsCollector:
 
             stopped = getattr(v, "is_stopped", False)
             if stopped:
-                self._amb_stopped_time[vid] = self._amb_stopped_time.get(vid, 0.0) + 1.0
+                self._amb_stopped_time[vid] = self._amb_stopped_time.get(vid, 0.0) + self.config.tick_seconds
                 if not self._amb_was_stopped.get(vid, False):
                     self._amb_stops[vid] = self._amb_stops.get(vid, 0) + 1
             self._amb_was_stopped[vid] = stopped
 
-        # Detect ambulances that have just finished (present in start, absent now)
-        active_ids = {v.id for v in vehicles if getattr(v, "kind", "") == "ambulance"}
-        for vid in list(self._amb_start_tick):
-            if vid not in active_ids and vid not in self._amb_end_tick:
-                self._amb_end_tick[vid] = t
+        generator = getattr(sim, "traffic_gen", None)
+        self.offered_civilian_trips = getattr(generator, "_car_counter", 0)
+        self.rejected_civilian_trips = getattr(generator, "rejected_arrivals", 0)
+        self.unfinished_vehicle_trips = len(vehicles)
+        self._amb_start_tick.update(getattr(sim, "ambulance_starts", {}))
+        self._amb_end_tick.update(getattr(sim, "completed_ambulances", {}))
+        self._civilian_waits = getattr(sim, "civilian_waits", {})
+        self.signal_safety_violations = getattr(sim, "signal_safety_violations", 0)
+        self.blocked_exit_link_ticks += len(getattr(sim, "blocked_exits_this_tick", ()))
 
         # ── network stats ─────────────────────────────────────────────────────
         civil = [v for v in vehicles if getattr(v, "kind", "") != "ambulance"]
@@ -172,6 +173,7 @@ class MetricsCollector:
 
         completed = int(getattr(sim, "completed_vehicles", 0))
         self._completed_vehicles.append(completed)
+        self._civilian_completed.append(completed - len(self._amb_end_tick))
 
         max_q = int(max(queues.values())) if queues else 0
         self._max_queue_series.append(max_q)
@@ -180,6 +182,8 @@ class MetricsCollector:
         graph = getattr(getattr(sim, "network", None), "graph", None)
         if graph is not None:
             total_edges = graph.number_of_edges()
+            if total_edges:
+                self._queue_means.append(sum(queues.values()) / total_edges)
             overloaded = sum(
                 1 for q in queues.values()
                 if q > self.config.queue_flush_threshold
@@ -191,48 +195,27 @@ class MetricsCollector:
             self._gridlock_series.append(False)
 
         # ── cross-traffic delay ───────────────────────────────────────────────
-        if self._preemption_active:
-            for v in civil:
-                vid = v.id
-                if vid not in self._wait_snapshots:
-                    self._wait_snapshots[vid] = _WaitSnapshot(
-                        vehicle_id=vid,
-                        wait_at_start=float(getattr(v, "wait_time_s", 0.0)),
-                        tick_start=t,
-                    )
-
-    # ─────────────────────────────────────────────────────────────────────────
-    # Event hooks called by the orchestrator
-    # ─────────────────────────────────────────────────────────────────────────
-
     def on_preemption_start(self, t: int, world_view: Any) -> None:
-        """Mark start of an active preemption corridor."""
+        """Open a network-wide window when the first emergency override activates."""
         if not self._preemption_active:
             self._preemption_active = True
             self._preemption_start_tick = t
-            # Snapshot current wait times so we can compute deltas
-            for v in getattr(world_view, "vehicles", []) or []:
-                if getattr(v, "kind", "") == "ambulance":
-                    continue
-                self._wait_snapshots[v.id] = _WaitSnapshot(
-                    vehicle_id=v.id,
-                    wait_at_start=float(getattr(v, "wait_time_s", 0.0)),
-                    tick_start=t,
-                )
+            self._wait_snapshots = {
+                v.id: self._civilian_waits.get(v.id, 0.0)
+                for v in world_view.vehicles if v.kind != "ambulance"
+            }
+            self._completed_at_start = self._civilian_waits.keys() - self._wait_snapshots.keys()
 
     def on_preemption_end(self, t: int, world_view: Any) -> None:
-        """Mark end of preemption; finalise delay samples."""
+        """Close the window after the last emergency override releases."""
         if not self._preemption_active:
             return
         self._preemption_active = False
-        vehicles = {v.id: v for v in (getattr(world_view, "vehicles", []) or [])}
-        for vid, snap in self._wait_snapshots.items():
-            v = vehicles.get(vid)
-            if v is None:
-                continue
-            delta = float(getattr(v, "wait_time_s", 0.0)) - snap.wait_at_start
-            if delta > 0:
-                self._cross_delay_samples.append(delta)
+        self.preemption_durations_s.append((t - self._preemption_start_tick) * self.config.tick_seconds)
+        for vid in self._civilian_waits.keys() - self._completed_at_start:
+            self._cross_delay_samples.append(
+                max(0.0, self._civilian_waits[vid] - self._wait_snapshots.get(vid, 0.0))
+            )
         self._wait_snapshots.clear()
 
     def on_security_result(
@@ -272,6 +255,14 @@ class MetricsCollector:
         """Record one reservation round-trip latency."""
         self._negotiation_latencies.append(latency_s)
 
+    def on_recovery_start(self, junction_id: str, tick: float) -> None:
+        self._recovery_started.setdefault(junction_id, tick)
+
+    def on_recovery_end(self, junction_id: str, tick: float) -> None:
+        start = self._recovery_started.pop(junction_id, None)
+        if start is not None:
+            self.on_recovery(junction_id, (tick - start) * self.config.tick_seconds)
+
     def on_recovery(self, junction_id: str, duration_s: float) -> None:
         """Record one junction recovery duration."""
         self.recovery_times[junction_id].append(duration_s)
@@ -286,7 +277,7 @@ class MetricsCollector:
         for vid, end_t in self._amb_end_tick.items():
             start_t = self._amb_start_tick.get(vid)
             if start_t is not None:
-                return float(end_t - start_t)
+                return (end_t - start_t) * self.config.tick_seconds
         return None
 
     @property
@@ -363,7 +354,29 @@ class MetricsCollector:
 
     def summary(self) -> Dict[str, Any]:
         """Return a JSON-serialisable summary of all collected metrics."""
+        recovery = [duration for durations in self.recovery_times.values() for duration in durations]
         return {
+            "offered_civilian_trips": self.offered_civilian_trips,
+            "rejected_civilian_trips": self.rejected_civilian_trips,
+            "unfinished_vehicle_trips": self.unfinished_vehicle_trips,
+            "post_emergency_recovery_mean_s": _safe_mean(recovery) if recovery else None,
+            "recovery_pending_junctions": len(self._recovery_started),
+            "cross_delay_observed_mean_s": self.cross_delay_avg if self._cross_delay_samples else None,
+            "cross_delay_observed_p95_s": self.cross_delay_p95 if self._cross_delay_samples else None,
+            "civilian_wait_sample_count": len(self._civilian_waits),
+            "civilian_wait_mean_s": _safe_mean(list(self._civilian_waits.values())) if self._civilian_waits else None,
+            "civilian_wait_p95_s": _percentile(list(self._civilian_waits.values()), 95) if self._civilian_waits else None,
+            "network_mean_queue": _safe_mean(self._queue_means) if self._queue_means else None,
+            "completed_vehicle_trips": self._completed_vehicles[-1] if self._completed_vehicles else 0,
+            "ambulance_trips_started": len(self._amb_start_tick),
+            "ambulance_trips_completed": len(self._amb_end_tick),
+            "ambulance_trips_unfinished": len(self._amb_start_tick) - len(self._amb_end_tick),
+            "ambulance_trip_completion_rate": len(self._amb_end_tick) / len(self._amb_start_tick) if self._amb_start_tick else None,
+            "signal_safety_violations": self.signal_safety_violations,
+            "blocked_exit_link_ticks": self.blocked_exit_link_ticks,
+            "preemption_durations_s": list(self.preemption_durations_s),
+            "preemption_active": self._preemption_active,
+            "cross_delay_sample_count": len(self._cross_delay_samples),
             # timing
             "ticks_elapsed": self.ticks_elapsed,
             # ambulance
@@ -403,6 +416,7 @@ class MetricsCollector:
             # time series
             "ts_avg_speed": list(self._avg_speed_series),
             "ts_max_queue": list(self._max_queue_series),
+            "ts_civilian_completed": list(self._civilian_completed),
             "ts_completed": list(self._completed_vehicles),
         }
 

@@ -16,9 +16,10 @@ import logging
 import os
 import re
 import uuid
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -360,6 +361,38 @@ def get_state(
 # ------------------------------------------------------------------
 
 
+@app.get("/inspector", summary="Live decision telemetry for a selected agent")
+async def get_inspector(
+    kind: Literal["junction", "vehicle", "dispatcher"] = "junction",
+    identifier: str = Query(default="j_0_0", max_length=100),
+) -> Dict[str, Any]:
+    async with get_engine_lock():
+        engine = get_engine()
+        try:
+            return engine.decisions.inspect(engine, kind, identifier)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Agent is unavailable in this run") from exc
+
+
+@app.get("/evaluation", summary="Recorded research benchmark statistics")
+def get_evaluation() -> Dict[str, Any]:
+    root = Path(__file__).resolve().parents[2]
+    directory = Path(os.environ.get("CLEARPATH_BENCHMARK_DIR", root / "experiments" / "phase05-quick"))
+    try:
+        rows = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="No saved benchmark is configured") from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Saved benchmark could not be read") from exc
+    if not isinstance(rows, list) or not isinstance(manifest, dict):
+        raise HTTPException(status_code=503, detail="Saved benchmark has an invalid format")
+    return {
+        "source": directory.name, "evaluation_seeds": manifest.get("eval_seeds", []),
+        "rows": rows,
+    }
+
+
 @app.get("/metrics", summary="Aggregated simulation metrics")
 def get_metrics(
     request: Request,
@@ -409,10 +442,10 @@ def get_messages(
 @app.post("/step", summary="Advance simulation ticks")
 async def step_simulation(
     n: int = Query(default=1, ge=1, le=1000, description="Number of ticks to advance"),
-    engine: ClearPathEngine = Depends(get_engine),
 ) -> Dict[str, Any]:
     """Advance the simulation by *n* ticks and return the new world state."""
     async with get_engine_lock():
+        engine = get_engine()
         try:
             for _ in range(n):
                 engine.step()
@@ -430,13 +463,44 @@ async def step_simulation(
 @app.post("/reset", summary="Reset the simulation engine")
 async def reset_simulation(
     seed: Optional[int] = Query(default=None, description="Optional RNG seed override"),
-    engine: ClearPathEngine = Depends(get_engine),
+    scenario: Optional[str] = Query(default=None, description="Named traffic preset or manual"),
+    policy: Optional[Literal["fixed_time", "rule", "rl", "max_pressure", "emergency_max_pressure", "ppo"]] = Query(default=None),
+    size: Optional[int] = Query(default=None, ge=3, le=6),
+    arbitration: Optional[Literal["legacy", "adaptive"]] = Query(default=None),
 ) -> Dict[str, Any]:
-    """Reset the simulation to its initial state, optionally with a new seed."""
+    """Reset the simulation and optionally select the traffic preset and policy."""
+    global _engine
     async with get_engine_lock():
+        engine = get_engine()
         try:
-            engine.reset(seed=seed)
+            if scenario is None and policy is None and size is None and arbitration is None:
+                engine.reset(seed=seed)
+            else:
+                updates = {"junction_policy": policy or engine.junction_policy}
+                if scenario is not None:
+                    updates.update(
+                        scenario=None if scenario == "manual" else scenario,
+                        traffic_direction_bias=0.0, bus_latency_ticks=None, bus_drop_probability=None,
+                    )
+                if seed is not None:
+                    updates["seed"] = seed
+                if size is not None:
+                    updates.update(grid_rows=size, grid_cols=size)
+                if arbitration is not None:
+                    updates["emergency_priority"] = replace(engine.config.emergency_priority, mode=arbitration)
+                config = replace(engine.config, **updates)
+                engine = ClearPathEngine(
+                    config, preemption_enabled=engine.preemption_requested,
+                    rl_model=engine.rl_model if (policy or engine.junction_policy) == engine.junction_policy else None,
+                    demand_level=engine.demand_level if engine.scenario is None else "med",
+                )
+                previous = _engine
+                _engine = engine
+                if previous is not None:
+                    previous.close()
             return {"status": "reset", "seed": seed, "tick": engine.current_tick}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception as exc:
             logger.exception("Failed to reset simulation")
             raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -450,7 +514,6 @@ async def reset_simulation(
 @app.post("/emergency", summary="Submit an emergency preemption request")
 async def submit_emergency(
     body: EmergencyRequestBody,
-    engine: ClearPathEngine = Depends(get_engine),
 ) -> Dict[str, Any]:
     """Authenticate an emergency vehicle and compute a corridor route plan.
 
@@ -458,6 +521,7 @@ async def submit_emergency(
     dispatcher result including path nodes and per-junction ETAs.
     """
     async with get_engine_lock():
+        engine = get_engine()
         try:
             telemetry = Telemetry(
                 x=body.telemetry.x,

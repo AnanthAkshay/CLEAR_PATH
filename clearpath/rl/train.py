@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
+from collections import Counter
+from dataclasses import asdict
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -23,6 +26,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from clearpath.config import SimConfig
+from clearpath.rl.rewards import RewardConfig
+from clearpath.rl.observations import LEGACY_SCHEMA, OBSERVATION_SCHEMA, SCHEMA_DIMENSIONS
+
+MODEL_DIRECTORY = Path(__file__).resolve().parent / "models"
+CONTEXT_MODEL_PATH = MODEL_DIRECTORY / "schema_v2" / "junction_policy.npz"
+LEGACY_MODEL_PATH = MODEL_DIRECTORY / "junction_policy.npz"
+
 from clearpath.rl.env import (
     ACTION_HOLD, ACTION_PREEMPT_GREEN, ACTION_SWITCH, ACTION_EXTEND,
     ClearPathGridEnv, NUM_ACTIONS, OBS_DIM,
@@ -34,7 +44,7 @@ from clearpath.rl.env import (
 # ─────────────────────────────────────────────────────────────────────────────
 
 class QNetwork:
-    """Multi-layer Perceptron (11 -> 64 -> 32 -> 4) for Q-value estimation."""
+    """Multi-layer perceptron for per-junction Q-value estimation."""
 
     def __init__(
         self,
@@ -232,23 +242,48 @@ class SharedJunctionPolicy:
         self,
         weights: Optional[Dict[str, np.ndarray]] = None,
         weights_path: Optional[str | Path] = None,
+        observation_schema: int = OBSERVATION_SCHEMA,
+        include_neighbors: bool = True,
     ) -> None:
-        self.network = QNetwork()
-        if weights_path is not None and Path(weights_path).exists():
-            data = np.load(weights_path)
-            loaded = {k: data[k] for k in ["W1", "b1", "W2", "b2", "W3", "b3"]}
-            self.network.set_weights(loaded)
-        elif weights is not None:
+        if observation_schema not in SCHEMA_DIMENSIONS:
+            raise ValueError(f"Unsupported observation schema {observation_schema}")
+        self.observation_schema = observation_schema
+        self.include_neighbors = include_neighbors
+        self.network = QNetwork(in_dim=SCHEMA_DIMENSIONS[observation_schema])
+        if weights_path is not None:
+            with np.load(weights_path, allow_pickle=False) as data:
+                # The committed, metadata-free checkpoint predates schema versioning.
+                stored_schema = data["observation_schema"].item() if "observation_schema" in data else LEGACY_SCHEMA
+                if stored_schema != observation_schema:
+                    raise ValueError(
+                        f"{weights_path}: observation schema {stored_schema}; expected {observation_schema}"
+                    )
+                self.include_neighbors = bool(data["include_neighbors"].item()) if "include_neighbors" in data else True
+                weights = {key: data[key] for key in self.network.get_weights()}
+        if weights is not None:
+            for key, expected in self.network.get_weights().items():
+                if weights[key].shape != expected.shape or not np.isfinite(weights[key]).all():
+                    raise ValueError(f"Invalid {key} weights for observation schema {observation_schema}")
             self.network.set_weights(weights)
 
-    def predict(self, obs: np.ndarray, mask: Optional[np.ndarray] = None) -> int:
-        """Select highest Q-value valid action respecting safety action mask."""
+    def action_values(self, obs: np.ndarray) -> np.ndarray:
+        """Return the raw Q-values used by the policy before applying its mask."""
+        if obs.ndim not in (1, 2) or obs.shape[-1] != SCHEMA_DIMENSIONS[self.observation_schema]:
+            raise ValueError(f"Invalid input shape for observation schema {self.observation_schema}")
         if obs.ndim == 1:
             x = obs.reshape(1, -1)
         else:
             x = obs
 
-        q_vals = self.network.forward(x)[0].copy()
+        return self.network.forward(x)[0].copy()
+
+    def predict(self, obs: np.ndarray, mask: Optional[np.ndarray] = None) -> int:
+        """Select highest Q-value valid action respecting safety action mask."""
+        return self.select_action(self.action_values(obs), mask)
+
+    @staticmethod
+    def select_action(q_vals: np.ndarray, mask: Optional[np.ndarray] = None) -> int:
+        q_vals = q_vals.copy()
 
         if mask is not None:
             # Mask invalid actions with large negative value
@@ -262,12 +297,14 @@ class SharedJunctionPolicy:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         w = self.network.get_weights()
-        np.savez_compressed(p, **w)
+        np.savez_compressed(p, observation_schema=self.observation_schema, include_neighbors=self.include_neighbors, **w)
 
     @classmethod
-    def load(cls, path: str | Path) -> SharedJunctionPolicy:
+    def load(
+        cls, path: str | Path, *, observation_schema: int = OBSERVATION_SCHEMA,
+    ) -> SharedJunctionPolicy:
         """Load policy from .npz file."""
-        return cls(weights_path=path)
+        return cls(weights_path=path, observation_schema=observation_schema)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -283,15 +320,32 @@ def train_policy(
     target_update_interval: int = 40,
     seed: int = 42,
     output_dir: Optional[Path | str] = None,
+    reward_config: Optional[RewardConfig] = None,
+    include_neighbors: bool = True,
 ) -> Tuple[SharedJunctionPolicy, List[Dict[str, Any]]]:
     """Train independent Q-learning policy with parameter sharing across junctions."""
+    reward_config = reward_config or RewardConfig()
+    if episodes < 1 or max_ticks < 1:
+        raise ValueError("episodes and max_ticks must be positive")
     if output_dir is None:
-        output_dir = Path(__file__).resolve().parent / "models"
+        output_dir = CONTEXT_MODEL_PATH.parent / "rewards" / reward_config.mode
     out_path = Path(output_dir)
+    if any((out_path / name).exists() for name in (
+        "junction_policy.npz", "training_metrics.csv", "training_curve.png", "training_config.json",
+    )):
+        raise FileExistsError(f"Training artifacts already exist in {out_path}; choose a new output directory")
     out_path.mkdir(parents=True, exist_ok=True)
 
     rng = np.random.default_rng(seed)
-    env = ClearPathGridEnv(max_ticks=max_ticks, seed=seed)
+    episode_seeds = np.random.default_rng(seed).integers(0, 1000000, size=episodes)
+    env = ClearPathGridEnv(max_ticks=max_ticks, seed=seed, reward_config=reward_config, include_neighbors=include_neighbors)
+    (out_path / "training_config.json").write_text(json.dumps({
+        "reward": asdict(reward_config), "seed": seed, "episodes": episodes,
+        "max_ticks": max_ticks, "batch_size": batch_size, "gamma": gamma,
+        "learning_rate": lr, "target_update_interval": target_update_interval,
+        "include_neighbors": include_neighbors,
+        "observation_schema": env.observation_schema, "episode_seeds": episode_seeds.tolist(),
+    }, indent=2) + "\n", encoding="utf-8")
 
     q_net = QNetwork(lr=lr, seed=seed)
     target_net = QNetwork(lr=lr, seed=seed)
@@ -309,11 +363,12 @@ def train_policy(
     print(f"=== Starting ClearPath RL Training ({episodes} episodes, seed={seed}) ===")
 
     for ep in range(1, episodes + 1):
-        ep_seed = int(rng.integers(0, 1000000))
+        ep_seed = int(episode_seeds[ep - 1])
         obs_dict, info = env.reset(seed=ep_seed)
         masks = info["action_masks"]
 
         ep_rewards: List[float] = []
+        component_totals: Counter = Counter()
         ep_losses: List[float] = []
         ep_violations = 0
         ep_queues: List[float] = []
@@ -356,6 +411,7 @@ def train_policy(
                     next_mask=next_masks[node],
                 )
                 ep_rewards.append(rewards[node])
+                component_totals.update(step_info["reward_components"][node])
 
             ep_violations += step_info.get("safety_violations", 0)
             ep_queues.append(step_info.get("total_network_queue", 0.0))
@@ -395,6 +451,7 @@ def train_policy(
             "avg_queue": round(avg_queue, 2),
             "safety_violations": ep_violations,
             "epsilon": round(epsilon, 3),
+            **{f"reward_{key}": round(total / len(ep_rewards), 6) for key, total in component_totals.items()},
         })
 
         if ep % 20 == 0 or ep == episodes:
@@ -408,7 +465,7 @@ def train_policy(
             )
 
     # Save trained model weights
-    policy = SharedJunctionPolicy(weights=q_net.get_weights())
+    policy = SharedJunctionPolicy(weights=q_net.get_weights(), include_neighbors=include_neighbors)
     model_save_path = out_path / "junction_policy.npz"
     policy.save(model_save_path)
     print(f"Saved trained RL policy weights to: {model_save_path}")
@@ -416,7 +473,7 @@ def train_policy(
     # Save CSV metrics
     csv_path = out_path / "training_metrics.csv"
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=["episode", "mean_reward", "mean_loss", "avg_queue", "safety_violations", "epsilon"])
+        writer = csv.DictWriter(f, fieldnames=list(metrics_log[0]))
         writer.writeheader()
         writer.writerows(metrics_log)
     print(f"Saved training metrics to: {csv_path}")
@@ -472,137 +529,50 @@ def _plot_curves(metrics: List[Dict[str, Any]], out_file: Path) -> None:
 # 3-Way Policy Evaluation (Honest Assessment)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def evaluate_3way(seed: int = 42, ticks: int = 160) -> Dict[str, Any]:
+def evaluate_3way(seed: int = 42, ticks: int = 160, rl_model: Optional[SharedJunctionPolicy] = None) -> Dict[str, Any]:
     """Perform honest 3-way evaluation: Baseline vs Rule-Based vs RL.
 
     Runs all three modes on identical random seed and demand.
     """
-    from clearpath.engine.orchestrator import ClearPathEngine
-    import uuid
-    from clearpath.agents.tokens import issue_token
-    from clearpath.bus.messages import PreemptionRequest, Telemetry
+    from clearpath.scenarios.run_emergency import _execute_run
 
-    cfg = SimConfig(grid_rows=3, grid_cols=3, max_ticks=ticks, seed=seed)
-
-    # 1. Baseline (No Preemption, Fixed-time Signals)
-    eng_base = ClearPathEngine(config=cfg, preemption_enabled=False, demand_level="med")
-    base_amb = None
-    for t in range(ticks):
-        eng_base.step()
-        if t == 10:
-            base_amb = eng_base.sim.spawn_ambulance("j_0_0", "j_2_2")
-    m_base = eng_base.metrics.summary()
-
-    # 2. Rule-Based Preemption (ClearPath corridor green wave heuristics)
-    eng_rule = ClearPathEngine(config=cfg, preemption_enabled=True, demand_level="med", baseline=eng_base.metrics)
-    for t in range(ticks):
-        eng_rule.step()
-        if t == 10:
-            amb_id = eng_rule.sim.spawn_ambulance("j_0_0", "j_2_2")
-            veh = eng_rule.sim.vehicles[amb_id]
-            x, y = eng_rule.sim.network.edge_position(veh.edge, veh.offset_m)
-            nonce = str(uuid.uuid4())
-            token = issue_token(amb_id, nonce, float(t), eng_rule.config.hmac_secret)
-            req = PreemptionRequest(
-                vehicle_id=amb_id, token=token, nonce=nonce, incident_loc=(x, y),
-                severity="CRITICAL",
-                telemetry=Telemetry(
-                    x=x, y=y, speed_mps=veh.speed, accel_mps2=0.0,
-                    heading_deg=eng_rule.sim.network.edge_bearing(*veh.edge),
-                    edge_id=f"{veh.edge[0]}_{veh.edge[1]}", lane=veh.lane, vehicle_id=amb_id,
-                ),
-                sender="eval",
-            )
-            eng_rule.submit_emergency_request(req, "cardiac", ground_truth_valid=True)
-    m_rule = eng_rule.metrics.summary()
-
-    # 3. RL Preemption (Learned Junction Policy)
-    eng_rl = ClearPathEngine(
-        config=cfg, preemption_enabled=True, demand_level="med",
-        baseline=eng_base.metrics, junction_policy="rl",
-    )
-    for t in range(ticks):
-        eng_rl.step()
-        if t == 10:
-            amb_id = eng_rl.sim.spawn_ambulance("j_0_0", "j_2_2")
-            veh = eng_rl.sim.vehicles[amb_id]
-            x, y = eng_rl.sim.network.edge_position(veh.edge, veh.offset_m)
-            nonce = str(uuid.uuid4())
-            token = issue_token(amb_id, nonce, float(t), eng_rl.config.hmac_secret)
-            req = PreemptionRequest(
-                vehicle_id=amb_id, token=token, nonce=nonce, incident_loc=(x, y),
-                severity="CRITICAL",
-                telemetry=Telemetry(
-                    x=x, y=y, speed_mps=veh.speed, accel_mps2=0.0,
-                    heading_deg=eng_rl.sim.network.edge_bearing(*veh.edge),
-                    edge_id=f"{veh.edge[0]}_{veh.edge[1]}", lane=veh.lane, vehicle_id=amb_id,
-                ),
-                sender="eval",
-            )
-            eng_rl.submit_emergency_request(req, "cardiac", ground_truth_valid=True)
-    m_rl = eng_rl.metrics.summary()
-
-    results = {
-        "baseline": m_base,
-        "rule_based": m_rule,
-        "rl": m_rl,
-    }
+    config = SimConfig(grid_rows=3, grid_cols=3, max_ticks=ticks, seed=seed)
+    results = {}
+    for name, enabled, policy in (
+        ("baseline", False, "rule"),
+        ("rule_based", True, "rule"),
+        ("rl", True, "rl"),
+    ):
+        summary = _execute_run(
+            seed, "med", ticks, enabled, junction_policy=policy, config=config, rl_model=rl_model if policy == "rl" else None,
+        )
+        summary.pop("_engine")
+        summary.pop("_request_result")
+        results[name] = summary
 
     _print_honest_report(results)
     return results
 
 
 def _print_honest_report(res: Dict[str, Any]) -> None:
-    """Print an honest, transparent comparison table to stdout."""
-    b = res["baseline"]
-    r = res["rule_based"]
-    rl = res["rl"]
+    """Print measured values and preserve missing arrivals."""
+    from clearpath.scenarios.run_emergency import _fmt
 
-    print("\n" + "=" * 78)
-    print(" 3-WAY COMPARISON: BASELINE vs RULE-BASED vs RL POLICY")
-    print("=" * 78)
-    print(f"{'Metric':<32} | {'Baseline (No Preempt)':<15} | {'Rule-based (Waves)':<15} | {'RL Policy':<15}")
-    print("-" * 78)
-
-    b_amb = b.get("ambulance_travel_time_s", 0.0) or 0.0
-    r_amb = r.get("ambulance_travel_time_s", 0.0) or 0.0
-    rl_amb = rl.get("ambulance_travel_time_s", 0.0) or 0.0
-    print(f"{'Ambulance Travel Time (s)':<32} | {b_amb:<15.1f} | {r_amb:<15.1f} | {rl_amb:<15.1f}")
-
-    r_imp = ((b_amb - r_amb) / b_amb * 100.0) if b_amb > 0 else 0.0
-    rl_imp = ((b_amb - rl_amb) / b_amb * 100.0) if b_amb > 0 else 0.0
-    print(f"{'Improvement vs Baseline (%)':<32} | {'0.0%':<15} | {f'{r_imp:+.1f}%':<15} | {f'{rl_imp:+.1f}%':<15}")
-
-    b_stp = b.get("ambulance_stops", 0)
-    r_stp = r.get("ambulance_stops", 0)
-    rl_stp = rl.get("ambulance_stops", 0)
-    print(f"{'Ambulance Stops Count':<32} | {b_stp:<15} | {r_stp:<15} | {rl_stp:<15}")
-
-    b_q = b.get("max_queue", 0)
-    r_q = r.get("max_queue", 0)
-    rl_q = rl.get("max_queue", 0)
-    print(f"{'Max Queue Length':<32} | {b_q:<15} | {r_q:<15} | {rl_q:<15}")
-
-    b_thru = b.get("throughput_vph", 0.0)
-    r_thru = r.get("throughput_vph", 0.0)
-    rl_thru = rl.get("throughput_vph", 0.0)
-    print(f"{'Throughput (veh/hr)':<32} | {b_thru:<15.1f} | {r_thru:<15.1f} | {rl_thru:<15.1f}")
-    print("=" * 78)
-
-    print("\nHONEST ASSESSMENT & ANALYSIS:")
-    if r_amb < rl_amb:
-        diff_pct = ((rl_amb - r_amb) / r_amb) * 100.0
-        print(f"  * Rule-based corridor negotiation outperforms independent RL by {diff_pct:.1f}%.")
-        print("  * Reason: ClearPath rule-based preemption uses explicit multi-hop corridor")
-        print("    negotiation (ReserveCorridor, EtaNotice, GreenWavePrepare) to clear queues")
-        print("    ahead of arrival and lock a zero-stop green wave. In contrast, independent")
-        print("    RL agents without inter-agent messaging only observe local queues and live")
-        print("    distance, reacting as the vehicle approaches rather than pre-clearing ahead.")
-        print("  * Safety Guarantee: Both policies maintain 100% safety with zero conflicting")
-        print("    greens, strictly enforcing yellow/all-red clearance via the safety state machine.")
-    else:
-        print("  * RL policy matches or exceeds rule-based preemption performance.")
-    print("=" * 78 + "\n")
+    names = ("baseline", "rule_based", "rl")
+    print(f"{'Metric':<35} | {'Baseline':>12} | {'Rule-based':>12} | {'RL':>12}")
+    for label, key in (
+        ("Ambulance travel time (s)", "ambulance_travel_time_s"),
+        ("Ambulance trips finished", "ambulance_trips_completed"),
+        ("Ambulance trips unfinished", "ambulance_trips_unfinished"),
+        ("Civilian trips offered", "offered_civilian_trips"),
+        ("Civilian trips rejected", "rejected_civilian_trips"),
+        ("Civilian mean wait (s)", "civilian_wait_mean_s"),
+        ("Max approach queue (vehicles)", "network_max_queue"),
+        ("Throughput (vehicles/tick)", "network_throughput"),
+        ("Conflicting green junction-ticks", "signal_safety_violations"),
+    ):
+        cells = " | ".join(f"{_fmt(res[name][key]):>12}" for name in names)
+        print(f"{label:<35} | {cells}")
 
 
 if __name__ == "__main__":
@@ -610,9 +580,18 @@ if __name__ == "__main__":
     parser.add_argument("--episodes", type=int, default=100, help="Number of training episodes")
     parser.add_argument("--seed", type=int, default=42, help="RNG seed")
     parser.add_argument("--eval-only", action="store_true", help="Run 3-way evaluation only")
+    parser.add_argument("--reward", choices=("legacy", "multi_objective"), default="multi_objective")
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--checkpoint", type=Path, help="Schema 2 checkpoint for evaluation only")
     args = parser.parse_args()
 
-    if not args.eval_only:
-        train_policy(episodes=args.episodes, seed=args.seed)
-
-    evaluate_3way(seed=args.seed)
+    model = None
+    if args.eval_only:
+        if args.checkpoint is not None:
+            model = SharedJunctionPolicy.load(args.checkpoint)
+    else:
+        model, _ = train_policy(
+            episodes=args.episodes, seed=args.seed, output_dir=args.output_dir,
+            reward_config=RewardConfig(mode=args.reward),
+        )
+    evaluate_3way(seed=args.seed, rl_model=model)
