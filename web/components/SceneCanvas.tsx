@@ -4,6 +4,7 @@ import { AdaptiveDpr, Html, Instance, Instances } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
+import type { VehicleState } from "@/lib/api";
 import {
   BLOCK_M,
   GRID_COLS,
@@ -93,6 +94,14 @@ function Roads({ isLight }: { isLight: boolean }) {
   );
 }
 
+function axisTones(phase: string): { ns: "signal" | "yellow" | "emergency"; ew: "signal" | "yellow" | "emergency" } {
+  if (phase === "NS_GREEN") return { ns: "signal", ew: "emergency" };
+  if (phase === "NS_YELLOW") return { ns: "yellow", ew: "emergency" };
+  if (phase === "EW_GREEN") return { ns: "emergency", ew: "signal" };
+  if (phase === "EW_YELLOW") return { ns: "emergency", ew: "yellow" };
+  return { ns: "emergency", ew: "emergency" };
+}
+
 function Signals({ signals, isLight }: { signals: Record<string, string>; isLight: boolean }) {
   const nodes = useMemo(() => {
     return Object.entries(signals)
@@ -106,12 +115,31 @@ function Signals({ signals, isLight }: { signals: Record<string, string>; isLigh
 
   return (
     <group>
-      {nodes.map((node) => (
-        <mesh key={node.id} position={[node.x, 0.03, node.z]} rotation={[-Math.PI / 2, 0, 0]}>
-          <circleGeometry args={[0.08, 16]} />
-          <meshBasicMaterial color={toneColor(signalTone(node.phase), isLight)} toneMapped={false} />
-        </mesh>
-      ))}
+      {nodes.map((node) => {
+        const { ns, ew } = axisTones(node.phase);
+        const nsColor = toneColor(ns, isLight);
+        const ewColor = toneColor(ew, isLight);
+        return (
+          <group key={node.id} position={[node.x, 0.035, node.z]}>
+            <mesh position={[0, 0, -0.11]} rotation={[-Math.PI / 2, 0, 0]}>
+              <circleGeometry args={[0.05, 12]} />
+              <meshBasicMaterial color={nsColor} toneMapped={false} />
+            </mesh>
+            <mesh position={[0, 0, 0.11]} rotation={[-Math.PI / 2, 0, 0]}>
+              <circleGeometry args={[0.05, 12]} />
+              <meshBasicMaterial color={nsColor} toneMapped={false} />
+            </mesh>
+            <mesh position={[-0.11, 0, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+              <circleGeometry args={[0.05, 12]} />
+              <meshBasicMaterial color={ewColor} toneMapped={false} />
+            </mesh>
+            <mesh position={[0.11, 0, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+              <circleGeometry args={[0.05, 12]} />
+              <meshBasicMaterial color={ewColor} toneMapped={false} />
+            </mesh>
+          </group>
+        );
+      })}
     </group>
   );
 }
@@ -324,9 +352,41 @@ function Rig() {
   return null;
 }
 
+function TrafficVehicles({ vehicles, isLight }: { vehicles?: VehicleState[]; isLight: boolean }) {
+  const cars = useMemo(
+    () => (vehicles ?? []).filter((v) => v.kind !== "ambulance"),
+    [vehicles],
+  );
+  if (cars.length === 0) return null;
+  const carHex = isLight ? "#475569" : "#94A3B8";
+  return (
+    <group>
+      {cars.map((v) => {
+        const fromPt = junctionPoint(v.edge[0]);
+        const toPt = junctionPoint(v.edge[1]);
+        const rotY =
+          fromPt && toPt
+            ? Math.atan2(sceneX(toPt.x) - sceneX(fromPt.x), sceneZ(toPt.y) - sceneZ(fromPt.y))
+            : 0;
+        return (
+          <mesh
+            key={v.id}
+            position={[sceneX(v.x), 0.055, sceneZ(v.y)]}
+            rotation={[0, rotY, 0]}
+          >
+            <boxGeometry args={[0.11, 0.07, 0.19]} />
+            <meshStandardMaterial color={carHex} roughness={0.6} />
+          </mesh>
+        );
+      })}
+    </group>
+  );
+}
+
 export default function SceneCanvas({
   signals = {},
   ambulancePath,
+  vehicles,
   progress = 0,
   auto = false,
   className = "",
@@ -335,6 +395,7 @@ export default function SceneCanvas({
 }: {
   signals?: Record<string, string>;
   ambulancePath?: Point[];
+  vehicles?: VehicleState[];
   progress?: number;
   auto?: boolean;
   className?: string;
@@ -360,7 +421,7 @@ export default function SceneCanvas({
         orthographic
         frameloop={frameloop}
         dpr={[1, 1.5]}
-        camera={{ position: [10, 9, 10], zoom: 76, near: -100, far: 300 }}
+        camera={{ position: [10, 9, 10], zoom: 58, near: -100, far: 300 }}
         gl={{ antialias: true, alpha: false }}
       >
         <color attach="background" args={[bgHex]} />
@@ -376,6 +437,7 @@ export default function SceneCanvas({
         <Roads isLight={isLight} />
         <CityBlocks isLight={isLight} />
         <Signals signals={signals} isLight={isLight} />
+        <TrafficVehicles vehicles={vehicles} isLight={isLight} />
         {planned ? <Corridor path={path} isLight={isLight} /> : null}
         {hospital ? <HospitalMarker hospital={hospital} isLight={isLight} /> : null}
         <Ambulance path={path} progress={progress} auto={auto} isLight={isLight} />

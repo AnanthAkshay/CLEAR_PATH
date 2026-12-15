@@ -62,5 +62,69 @@
     },
     "specialties": ["cardiac", "stroke", "general"],
     "avg_wait_time_min": 20
+  },
+  {
+    "id": "HOSP_SOUTH",
+    "name": "Southgate Trauma Center",
+    "node": "j_0_1",
+    "x": 200.0,
+    "y": 0.0,
+    "total_beds": 80,
+    "available_beds_by_unit": {
+      "trauma": 5,
+      "cardiac": 3,
+      "stroke": 2,
+      "general": 10
+    },
+    "specialties": ["trauma", "cardiac", "stroke", "general"],
+    "avg_wait_time_min": 15
+  },
+  {
+    "id": "HOSP_EAST",
+    "name": "Eastside Medical Center",
+    "node": "j_3_5",
+    "x": 1000.0,
+    "y": 600.0,
+    "total_beds": 70,
+    "available_beds_by_unit": {
+      "trauma": 3,
+      "cardiac": 4,
+      "stroke": 3,
+      "general": 9
+    },
+    "specialties": ["trauma", "cardiac", "stroke", "general"],
+    "avg_wait_time_min": 18
+  },
+  {
+    "id": "HOSP_MIDTOWN",
+    "name": "Midtown Emergency Hospital",
+    "node": "j_3_1",
+    "x": 200.0,
+    "y": 600.0,
+    "total_beds": 55,
+    "available_beds_by_unit": {
+      "trauma": 4,
+      "cardiac": 2,
+      "stroke": 2,
+      "general": 7
+    },
+    "specialties": ["trauma", "cardiac", "general"],
+    "avg_wait_time_min": 14
+  },
+  {
+    "id": "HOSP_METRO",
+    "name": "Metro Heart & Stroke Institute",
+    "node": "j_1_4",
+    "x": 800.0,
+    "y": 200.0,
+    "total_beds": 95,
+    "available_beds_by_unit": {
+      "trauma": 2,
+      "cardiac": 7,
+      "stroke": 6,
+      "general": 11
+    },
+    "specialties": ["trauma", "cardiac", "stroke", "general"],
+    "avg_wait_time_min": 22
   }
 ]

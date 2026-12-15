@@ -270,6 +270,21 @@ class ClearPathEngine:
             if veh is None:
                 if vid in getattr(self.sim, "pending_ambulances", ()):
                     continue
+                if vid in self.sim.completed_ambulances:
+                    active_plan = self._active_ambulances[vid].get("plan", {})
+                    if active_plan.get("leg", "outbound") == "outbound":
+                        return_plan = self.dispatcher.dispatch_return(vid, world_view)
+                        if return_plan and return_plan.get("path"):
+                            self.sim.completed_ambulances.discard(vid)
+                            self.sim.spawn_ambulance(vid, return_plan["path"])
+                            self._active_ambulances[vid]["plan"] = return_plan
+                            self.decisions.event(
+                                t,
+                                "dispatch",
+                                vid,
+                                f"Dispatched return leg from {return_plan['origin']} to {return_plan['node']}.",
+                            )
+                            continue
                 # Ambulance completed its run
                 if self.config.emergency_priority.mode == "adaptive":
                     reason = "completed" if vid in self.sim.completed_ambulances else "vehicle unavailable"

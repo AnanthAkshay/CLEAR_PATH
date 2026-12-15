@@ -49,6 +49,34 @@ export const HOSPITALS: Hospital[] = [
     x: 1000,
     y: 1000,
   },
+  {
+    id: "HOSP_SOUTH",
+    name: "Southgate Trauma Center",
+    node: "j_0_1",
+    x: 200,
+    y: 0,
+  },
+  {
+    id: "HOSP_EAST",
+    name: "Eastside Medical Center",
+    node: "j_3_5",
+    x: 1000,
+    y: 600,
+  },
+  {
+    id: "HOSP_MIDTOWN",
+    name: "Midtown Emergency Hospital",
+    node: "j_3_1",
+    x: 200,
+    y: 600,
+  },
+  {
+    id: "HOSP_METRO",
+    name: "Metro Heart & Stroke Institute",
+    node: "j_1_4",
+    x: 800,
+    y: 200,
+  },
 ];
 
 export function junctionPoint(nodeId: string): Point | null {

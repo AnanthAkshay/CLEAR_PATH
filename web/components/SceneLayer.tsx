@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import type { Hospital, Point } from "@/lib/scene";
+import type { VehicleState } from "@/lib/api";
 import { SceneFallback } from "./SceneFallback";
 
 const SceneCanvas = dynamic(() => import("./SceneCanvas"), {
@@ -13,6 +14,7 @@ const SceneCanvas = dynamic(() => import("./SceneCanvas"), {
 export function SceneLayer(props: {
   signals?: Record<string, string>;
   ambulancePath?: Point[];
+  vehicles?: VehicleState[];
   progress?: number;
   auto?: boolean;
   className?: string;

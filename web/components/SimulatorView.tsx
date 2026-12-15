@@ -11,7 +11,7 @@ import {
 } from "@/lib/api";
 import { data } from "@/lib/adapter";
 import { useApiConnection } from "@/lib/connection";
-import { BLOCK_M, hospitalById, hospitalByNode, hospitalPoint, junctionPoint, routePoints } from "@/lib/scene";
+import { BLOCK_M, GRID_COLS, GRID_ROWS, hospitalById, hospitalByNode, hospitalPoint, junctionPoint, routePoints } from "@/lib/scene";
 import { GlyphPause, GlyphPlay, GlyphReset } from "./glyphs";
 import { Button, Scrubber, SectionLabel, SourceTag, Tag } from "./primitives";
 import { SceneLayer } from "./SceneLayer";
@@ -19,20 +19,28 @@ import { AgentInspector } from "./AgentInspector";
 import type { InspectorKind } from "@/lib/inspection";
 
 type Scenario = "normal" | "emergency" | "spoofed";
-type OriginId = "j_0_0" | "j_3_5" | "j_5_1";
+type OriginId = string;
+
+interface OriginOption {
+  node: OriginId;
+  edge: [string, string];
+  heading: number;
+}
 
 /**
- * Where the incident is raised. The dispatcher ranks facilities from the node
- * nearest this point, so the origin decides the destination hospital: j_0_0
- * ranks HOSP_RIVERSIDE, j_3_5 HOSP_NORTH and j_5_1 HOSP_WEST. Each `edge` and
- * `heading` pair is the road bearing the gateway checks, so the request passes
- * position and heading validation.
+ * All grid junctions as valid incident origins. Each `edge` and `heading` pair
+ * is an outgoing road bearing from that junction so the gateway's position and
+ * heading validation passes for any chosen origin.
  */
-const ORIGINS: Array<{ node: OriginId; edge: [string, string]; heading: number }> = [
-  { node: "j_0_0", edge: ["j_0_0", "j_0_1"], heading: 90 },
-  { node: "j_3_5", edge: ["j_3_5", "j_2_5"], heading: 180 },
-  { node: "j_5_1", edge: ["j_5_1", "j_5_0"], heading: 270 },
-];
+const ORIGINS: OriginOption[] = Array.from({ length: GRID_ROWS * GRID_COLS }, (_, idx) => {
+  const r = Math.floor(idx / GRID_COLS);
+  const c = idx % GRID_COLS;
+  const node = `j_${r}_${c}`;
+  if (c + 1 < GRID_COLS) {
+    return { node, edge: [node, `j_${r}_${c + 1}`], heading: 90 };
+  }
+  return { node, edge: [node, `j_${r}_${c - 1}`], heading: 270 };
+});
 
 const DEFAULT_PATH = ["j_0_0", "j_0_1", "j_0_2", "j_1_2", "j_2_2"];
 const MAX_TICKS = 900;
@@ -258,15 +266,30 @@ export function SimulatorView() {
   }
 
   const ambulance = state?.vehicles.find((vehicle) => vehicle.kind === "ambulance");
-  const busPlan = useMemo(
-    () => [...messages].reverse().find((message) => message.type === "RoutePlan" && message.vehicle_id === ambulance?.id),
+  const routePlans = useMemo(
+    () => messages.filter((message) => message.type === "RoutePlan" && message.vehicle_id === ambulance?.id),
     [messages, ambulance?.id],
+  );
+  const busPlan = routePlans[routePlans.length - 1];
+  const rerouted = Boolean(
+    ambulance &&
+      (routePlans.length > 1 ||
+        (typeof busPlan?.reason === "string" && /reroute|detour|conflict|congest/i.test(busPlan.reason))),
   );
   const path = useMemo(() => {
     const nodes = busPlan?.path_nodes ?? (dispatch?.plan.vehicle_id === ambulance?.id ? dispatch?.plan.path : undefined);
     if (Array.isArray(nodes) && nodes.length > 1 && nodes.every((node) => typeof node === "string")) {
-      if (!ambulance || nodes.some((node, i) => node === ambulance.edge[0] && nodes[i + 1] === ambulance.edge[1])) {
-        return nodes as string[];
+      const strNodes = nodes as string[];
+      if (!ambulance) return strNodes;
+      if (strNodes.some((node, i) => node === ambulance.edge[0] && strNodes[i + 1] === ambulance.edge[1])) {
+        return strNodes;
+      }
+      // Dynamic reroutes may start from the ambulance's current target junction (edge[1])
+      if (strNodes[0] === ambulance.edge[1]) {
+        return [ambulance.edge[0], ...strNodes];
+      }
+      if (strNodes.includes(ambulance.edge[1])) {
+        return strNodes;
       }
     }
     return ambulance?.edge ?? (source === "mock" ? DEFAULT_PATH : []);
@@ -344,14 +367,20 @@ export function SimulatorView() {
       ) : null}
 
       {/* Full-bleed grid scene */}
-      <div className="relative h-[52vh] w-full lg:absolute lg:inset-0 lg:h-full">
+      <div className="relative h-[68vh] min-h-[420px] w-full lg:absolute lg:inset-0 lg:h-full">
         <SceneLayer
           className="h-full w-full"
           signals={state?.signals}
           ambulancePath={points}
+          vehicles={state?.vehicles}
           progress={progress}
           hospital={destination}
         />
+        {rerouted ? (
+          <div className="pointer-events-none absolute left-1/2 top-4 z-10 -translate-x-1/2 border border-emergency/60 bg-raised/90 px-3 py-1 font-mono text-[0.58rem] uppercase tracking-[0.08em] text-emergency">
+            REROUTE ACTIVE{typeof busPlan?.reason === "string" ? ` · ${busPlan.reason}` : ""}
+          </div>
+        ) : null}
         <div
           aria-hidden
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_40%,transparent_35%,rgba(10,12,15,0.72)_100%)]"
@@ -409,24 +438,21 @@ export function SimulatorView() {
           {scenario !== "normal" ? (
             <div className="mt-3">
               <div className="mono-label mb-2 text-[0.5rem]">INCIDENT ORIGIN</div>
-              <div className="grid grid-cols-3 gap-px border border-hairline bg-hairline">
+              <select
+                aria-label="Incident Origin"
+                value={origin}
+                onChange={(e) => {
+                  setOrigin(e.target.value);
+                  scenarioSent.current = null;
+                }}
+                className="w-full border border-hairline bg-raised px-2 py-2 font-mono text-[0.62rem] tracking-[0.04em] text-ink focus:border-ink focus:outline-none"
+              >
                 {ORIGINS.map((entry) => (
-                  <button
-                    key={entry.node}
-                    type="button"
-                    onClick={() => {
-                      setOrigin(entry.node);
-                      scenarioSent.current = null;
-                    }}
-                    aria-pressed={origin === entry.node}
-                    className={`bg-raised px-1 py-2 font-mono text-[0.54rem] tracking-[0.04em] transition-colors duration-500 ease-instrument ${
-                      origin === entry.node ? "text-ink" : "text-muted hover:text-ink"
-                    }`}
-                  >
+                  <option key={entry.node} value={entry.node}>
                     {entry.node}
-                  </button>
+                  </option>
                 ))}
-              </div>
+              </select>
               <p className="mt-2 text-[0.6rem] leading-relaxed text-muted">
                 Triage ranks facilities from the junction nearest this point, so the
                 origin selects the destination and its corridor.

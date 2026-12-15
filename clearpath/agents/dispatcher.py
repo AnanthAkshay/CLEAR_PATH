@@ -176,6 +176,7 @@ class DispatcherAgent(Agent):
             "last_reroute_at": now,
             "origin": origin,
             "node": best["node"],
+            "leg": "outbound",
             "hospital_id": best["hospital_id"],
             "incident_type": incident_type,
             "path": best["path"],
@@ -304,6 +305,41 @@ class DispatcherAgent(Agent):
         if plan["vehicle_id"] in self._auth:
             self._publish(plan, float(world_view.tick))
         return True
+
+    def dispatch_return(self, vehicle_id: str, world_view: Any) -> Optional[Dict[str, Any]]:
+        """Dispatch the return leg from the hospital back to the incident origin."""
+        plan = self._plans.get(vehicle_id)
+        if plan is None or plan.get("leg", "outbound") != "outbound":
+            return None
+        start = plan["node"]
+        dest = plan["origin"]
+        if start == dest:
+            return None
+        weights = self._weights(world_view)
+        path = self._shortest(start, dest, weights)
+        if not path or len(path) < 2:
+            return None
+        cost = self._travel_time(path, weights)
+        eta, total = self._schedule(path)
+        now = float(world_view.tick)
+        plan.update(
+            {
+                "leg": "to_hospital",
+                "origin": start,
+                "node": dest,
+                "path": path,
+                "weights": weights,
+                "cost": cost,
+                "eta_by_junction": eta,
+                "total_eta_s": total,
+                "approach_edge": None,
+                "position": None,
+                "last_reroute_at": now,
+            }
+        )
+        if plan["vehicle_id"] in self._auth:
+            self._publish(plan, now)
+        return plan
 
     def consider_conflict_reroute(self, vehicle_id, junction_id, denied_s, world_view):
         """Avoid an upcoming conflict only when the detour repays the predicted wait."""
