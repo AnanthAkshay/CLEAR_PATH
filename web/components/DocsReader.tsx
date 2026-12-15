@@ -244,7 +244,7 @@ export function DocsReader({ docs }: { docs: DocEntry[] }) {
                     setPaletteOpen(false);
                     setPaletteQuery("");
                   }}
-                  className="block w-full border-b border-hairline px-4 py-3 text-left transition-colors duration-300 ease-instrument hover:bg-white/[0.03]"
+                  className="block w-full border-b border-hairline px-4 py-3 text-left transition-colors duration-300 ease-instrument hover:bg-[var(--hover-tint)]"
                 >
                   <span className="block text-[0.9rem] text-ink">{doc.title}</span>
                   <span className="mono-label mt-1 block truncate text-[0.52rem]">

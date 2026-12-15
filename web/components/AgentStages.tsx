@@ -6,6 +6,7 @@ import { ScrollTrigger } from "gsap/ScrollTrigger";
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import { SectionLabel } from "./primitives";
+import { useTheme } from "./ThemeProvider";
 
 const CityScene = dynamic(() => import("./CityScene"), { ssr: false });
 
@@ -30,7 +31,7 @@ const STAGES: Stage[] = [
     agent: "DispatcherAgent",
     title: "A* picks the corridor, then the hospital.",
     copy: "Density-aware A* lays the route across the grid while hospitals are ranked on travel time and ER wait. The corridor draws itself as the schedule is published.",
-    meta: ["A* / DENSITY COST · α 0.7", "H2 CHOSEN · 35 S"],
+    meta: ["A* / DENSITY COST · α 0.7", "H2 CHOSEN · 36 S"],
   },
   {
     id: "03",
@@ -51,6 +52,8 @@ const STAGES: Stage[] = [
 const EASE = [0.16, 1, 0.3, 1] as const;
 
 export function AgentStages() {
+  const { theme } = useTheme();
+  const isLight = theme === "light";
   const sectionRef = useRef<HTMLElement>(null);
   const stageRef = useRef(0);
   const [active, setActive] = useState(0);
@@ -142,7 +145,7 @@ export function AgentStages() {
             src="/hero-city.svg"
             alt=""
             className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-700 ease-instrument ${
-              mounted ? "opacity-0" : "opacity-100"
+              mounted ? "opacity-0" : isLight ? "invert-[0.94] hue-rotate-180 opacity-85" : "opacity-100"
             }`}
           />
           {mounted ? (

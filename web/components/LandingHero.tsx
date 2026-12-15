@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { cityTime, corridorTelemetry, formatClock } from "@/lib/city";
 import { GlyphArrow } from "./glyphs";
 import { Button, SectionLabel } from "./primitives";
+import { useTheme } from "./ThemeProvider";
 
 const CityScene = dynamic(() => import("./CityScene"), { ssr: false });
 
@@ -14,6 +15,8 @@ const STATIC_T = 28.2;
 type RenderMode = "poster" | "3d";
 
 export function LandingHero() {
+  const { theme } = useTheme();
+  const isLight = theme === "light";
   const [mode, setMode] = useState<RenderMode>("poster");
   // Armed only after the first paint has settled: the three.js chunk is ~600 kB
   // of script and must not compete with LCP or the first interaction.
@@ -137,7 +140,9 @@ export function LandingHero() {
           height={900}
           decoding="async"
           fetchPriority="high"
-          className="absolute inset-0 h-full w-full object-cover"
+          className={`absolute inset-0 h-full w-full object-cover transition-[filter,opacity] duration-500 ${
+            isLight ? "invert-[0.94] hue-rotate-180 opacity-85" : ""
+          }`}
         />
         {mode === "3d" && armed ? (
           <div

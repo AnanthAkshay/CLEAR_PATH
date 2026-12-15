@@ -245,7 +245,7 @@ export default function StyleguidePage() {
               <div className="mt-8 grid gap-8 border-t border-hairline pt-6 sm:grid-cols-3">
                 <Stat label="Stops" value="0" unit="stops" />
                 <Stat label="Attack block rate" value="100" unit="%" />
-                <Stat label="Seed sweep" value="+58.51" unit="% mean" />
+                <Stat label="Seed sweep" value="+59.91" unit="% mean" />
               </div>
             </Specimen>
 

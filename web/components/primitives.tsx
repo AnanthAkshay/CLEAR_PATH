@@ -73,7 +73,7 @@ export type TagTone = "accept" | "reject" | "active" | "preclear" | "neutral";
 const TAG_TONE: Record<TagTone, string> = {
   accept: "text-signal border-signal/40 bg-signal/[0.06]",
   reject: "text-emergency border-emergency/40 bg-emergency/[0.06]",
-  active: "text-ink border-hairline bg-white/[0.03]",
+  active: "text-ink border-hairline bg-[var(--hover-tint)]",
   preclear: "text-ink border-ink/30 bg-transparent",
   neutral: "text-muted border-hairline",
 };
@@ -226,7 +226,21 @@ export function Scrubber({
   );
 }
 
-export function SourceTag({ source, error }: { source: "live" | "mock"; error?: string }) {
+export function SourceTag({
+  source,
+  error,
+}: {
+  source: "live" | "mock" | "connecting";
+  error?: string;
+}) {
+  if (source === "connecting") {
+    return (
+      <Tag tone="neutral" title={error ?? "Waiting for the API"}>
+        <span aria-hidden className="h-1 w-1 animate-pulse bg-muted" />
+        CONNECTING...
+      </Tag>
+    );
+  }
   return (
     <Tag tone={source === "live" ? "accept" : "reject"} title={error ? `Fallback reason: ${error}` : undefined}>
       <span

@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
-import { data, type Source } from "@/lib/adapter";
 import { GlyphCommand } from "./glyphs";
 import { SourceTag } from "./primitives";
+import { useTheme } from "./ThemeProvider";
+import { useApiConnection } from "@/lib/connection";
 
 const NAV = [
   { href: "/simulator", label: "Simulator" },
@@ -18,30 +18,18 @@ const NAV = [
 function BrandMark() {
   return (
     <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden>
-      <rect x="0.5" y="0.5" width="25" height="25" stroke="rgba(255,255,255,0.12)" />
-      <path d="M7 9.5 13 5l6 4.5" stroke="#E8E6E1" strokeWidth="1.1" />
-      <path d="M7 15.5 13 11l6 4.5" stroke="#E8E6E1" strokeWidth="1.1" opacity="0.55" />
-      <rect x="11.5" y="18" width="3" height="3" fill="#FF4D2E" />
+      <rect x="0.5" y="0.5" width="25" height="25" stroke="var(--hairline)" />
+      <path d="M7 9.5 13 5l6 4.5" stroke="var(--text)" strokeWidth="1.1" />
+      <path d="M7 15.5 13 11l6 4.5" stroke="var(--text)" strokeWidth="1.1" opacity="0.55" />
+      <rect x="11.5" y="18" width="3" height="3" fill="var(--emergency)" />
     </svg>
   );
 }
 
 export function SiteHeader() {
   const pathname = usePathname();
-  const [source, setSource] = useState<Source | null>(null);
-  const [error, setError] = useState<string | undefined>(undefined);
-
-  useEffect(() => {
-    let active = true;
-    data.health().then((result) => {
-      if (!active) return;
-      setSource(result.source);
-      setError(result.error);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const { theme, toggleTheme } = useTheme();
+  const { status, error } = useApiConnection();
 
   return (
     <header className="sticky top-0 z-40 border-b border-hairline bg-bg/90 backdrop-blur-md">
@@ -83,6 +71,14 @@ export function SiteHeader() {
         <div className="flex items-center gap-3">
           <button
             type="button"
+            onClick={toggleTheme}
+            aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+            className="flex items-center border border-hairline px-2.5 py-1.5 font-mono text-[0.55rem] uppercase tracking-[0.14em] text-muted transition-colors duration-500 ease-instrument hover:border-ink/40 hover:text-ink"
+          >
+            {theme === "dark" ? "Light" : "Dark"}
+          </button>
+          <button
+            type="button"
             onClick={() => window.dispatchEvent(new Event("clearpath:palette"))}
             title="Command palette"
             className="flex items-center gap-2 border border-hairline px-2.5 py-1.5 font-mono text-[0.55rem] uppercase tracking-[0.14em] text-muted transition-colors duration-500 ease-instrument hover:border-ink/40 hover:text-ink"
@@ -91,13 +87,9 @@ export function SiteHeader() {
             <span className="sr-only sm:not-sr-only">Search</span>
             <span aria-hidden className="text-ink">⌘K</span>
           </button>
-          {source ? (
-            <span className="hidden sm:inline-flex">
-              <SourceTag source={source} error={error} />
-            </span>
-          ) : (
-            <span className="mono-label hidden animate-pulse text-[0.55rem] sm:inline">SYNCING</span>
-          )}
+          <span className="hidden sm:inline-flex">
+            <SourceTag source={status} error={error} />
+          </span>
           <Link href="/simulator" className="btn btn-ghost hidden min-h-[34px] px-3 text-[0.6rem] lg:inline-flex">
             Launch simulator
           </Link>

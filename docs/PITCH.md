@@ -45,7 +45,7 @@ A structured 6-slide presentation outline designed for technical hackathon judge
 |                                                                          |
 |  [+] Lookahead Green Waves: Opens synchronized green corridors 25s ahead |
 |  [+] Equitable Recovery: Proportional post-preemption green splits      |
-|      restore 97.7% baseline throughput within 80 seconds                 |
+|      restore 106.8% baseline throughput within recovery_s + 60s        |
 |  [+] Zero-Trust Defense: Constant-time HMAC-SHA256 tokens + kinematic    |
 |      validation block 100% of spoofed attacks with zero overrides        |
 |  [+] Multi-Criteria Triage: Real-time routing balances road travel       |
@@ -54,7 +54,7 @@ A structured 6-slide presentation outline designed for technical hackathon judge
 ```
 
 #### Speaker Notes:
-> *"ClearPath-lite is an open-source, multi-agent AI system for intelligent emergency preemption and urban traffic recovery. Instead of reacting at the stop line, ClearPath plans 25 seconds ahead, opening continuous green waves while providing tactical lane-clearing advisories to drivers. Crucially, ClearPath treats the city as an interconnected ecosystem: as soon as the ambulance passes, intersections execute controlled recovery phases, restoring 97.7% of normal throughput within 80 seconds. It is fast for the ambulance, fair for the city, and bulletproof against attacks."*
+> *"ClearPath-lite is an open-source, multi-agent AI system for intelligent emergency preemption and urban traffic recovery. Instead of reacting at the stop line, ClearPath plans 25 seconds ahead, opening continuous green waves while providing tactical lane-clearing advisories to drivers. Crucially, ClearPath treats the city as an interconnected ecosystem: as soon as the ambulance passes, intersections execute controlled recovery phases, restoring 106.8% of normal baseline throughput within recovery_s + 60s. It is fast for the ambulance, fair for the city, and bulletproof against attacks."*
 
 ---
 
@@ -129,17 +129,17 @@ A structured 6-slide presentation outline designed for technical hackathon judge
 |                                                                          |
 |  Metric                     Baseline       ClearPath      Delta          |
 |  ----------------------------------------------------------------------  |
-|  Ambulance Travel Time      111.0 s        35.0 s         -68.5% FASTER  |
+|  Ambulance Travel Time      111.0 s        36.0 s         -67.6% FASTER  |
 |  Ambulance Stops            7 stops        0 stops        -100% UNBROKEN |
 |  Ambulance Stopped Time     48.0 s         0.0 s          -48.0 s        |
-|  Cross-Traffic Recovery     —              97.7% Ratio    NO GRIDLOCK    |
-|  5-Seed Sweep Mean Speedup  —              58.51%         +/- 10.45%     |
-|  Safety Invariant Proof     114 Tests      114 Passed     ZERO CONFLICTS |
+|  Cross-Traffic Recovery     —              106.8% Ratio   NO GRIDLOCK    |
+|  5-Seed Sweep Mean Speedup  —              59.91%         +/- 11.83%     |
+|  Safety Invariant Proof     121 Tests      121 Passed     ZERO CONFLICTS |
 +--------------------------------------------------------------------------+
 ```
 
 #### Speaker Notes:
-> *"Let's examine the empirical benchmark numbers. In an emergency run across our 36-junction grid, ClearPath slashed ambulance travel time from 111.0 seconds down to 35.0 seconds—a 68.5% time reduction. Ambulance stops dropped from 7 stops to exactly zero stops. Stopped time dropped from 48 seconds to zero. Within 80 seconds, cross-traffic throughput recovered to 97.7% of the normal baseline. Across a 5-seed parametric sweep, travel time improvements averaged 58.5%. And across all 114 automated tests, zero conflicting greens were ever created."*
+> *"Let's examine the empirical benchmark numbers. In an emergency run across our 36-junction grid, ClearPath slashed ambulance travel time from 111.0 seconds down to 36.0 seconds—a 67.6% time reduction. Ambulance stops dropped from 7 stops to exactly zero stops. Stopped time dropped from 48 seconds to zero. At recovery_s + 60s, cross-traffic throughput recovered to 106.8% of the normal baseline. Across a 5-seed parametric sweep, travel time improvements averaged 59.91%. And across all 121 automated tests, zero conflicting greens were ever created."*
 
 ---
 

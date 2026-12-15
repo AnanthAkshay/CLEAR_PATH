@@ -7,6 +7,8 @@ import { SceneBackdrop } from "@/components/SceneBackdrop";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
 import { SmoothScroll } from "@/components/SmoothScroll";
+import { ThemeProvider } from "@/components/ThemeProvider";
+import { ApiConnectionProvider } from "@/lib/connection";
 
 // Local woff2 (latin subset, ~104 kB total): no third-party render-blocking
 // request, no FOUT gap, and the typefaces stay identical if Google changes them.
@@ -43,23 +45,27 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`${sans.variable} ${serif.variable} ${mono.variable}`}>
       <body className="min-h-screen bg-bg text-ink antialiased">
-        <a
-          href="#main"
-          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[200] focus:bg-emergency focus:px-4 focus:py-2 focus:font-mono focus:text-[0.66rem] focus:uppercase focus:tracking-widest focus:text-bg"
-        >
-          Skip to content
-        </a>
-        <BootSequence />
-        <SmoothScroll />
-        <SceneBackdrop />
-        <SiteHeader />
-        <CommandPalette />
-        <main id="main" className="relative z-10">
-          {children}
-        </main>
-        <div className="relative z-10">
-          <SiteFooter />
-        </div>
+        <ThemeProvider>
+          <ApiConnectionProvider>
+          <a
+            href="#main"
+            className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[200] focus:bg-emergency focus:px-4 focus:py-2 focus:font-mono focus:text-[0.66rem] focus:uppercase focus:tracking-widest focus:text-bg"
+          >
+            Skip to content
+          </a>
+          <BootSequence />
+          <SmoothScroll />
+          <SceneBackdrop />
+          <SiteHeader />
+          <CommandPalette />
+          <main id="main" className="relative z-10">
+            {children}
+          </main>
+          <div className="relative z-10">
+            <SiteFooter />
+          </div>
+          </ApiConnectionProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

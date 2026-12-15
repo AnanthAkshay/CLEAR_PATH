@@ -152,7 +152,7 @@ Displays the rolling feed of tactical advisories issued to drivers within the 15
    - Dispatcher selects `Riverside Urgent Care` (`j_2_2`) based on bed availability.
    - Orange route polyline illuminates across `j_0_0 -> j_1_0 -> j_2_0 -> j_2_1 -> j_2_2`.
    - Signals along the route transition to green 5 seconds before the ambulance arrives.
-   - Ambulance reaches hospital in **35.0 seconds with 0 stops** (compared to 111.0s and 7 stops with preemption OFF).
+   - Ambulance reaches hospital in **36.0 seconds with 0 stops** (compared to 111.0s and 7 stops with preemption OFF at medium demand).
    - Signals enter `RECOVERY`, clearing cross-traffic queues.
 
 ### 4.3 Scenario 3: Cyber-Physical Attack Injection

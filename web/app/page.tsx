@@ -81,7 +81,11 @@ export default function LandingPage() {
                 value={PROJECT_FACTS.meanImprovementPct}
                 unit="%"
               />
-              <Stat label="Throughput recovery" value="97.7" unit="% of baseline" />
+              <Stat
+                label="Throughput recovery"
+                value={(SCENARIO_EMERGENCY.clearpath.throughput_recovery_ratio * 100).toFixed(1)}
+                unit="% of baseline"
+              />
             </div>
           </div>
 
@@ -91,7 +95,7 @@ export default function LandingPage() {
             <div className="mt-8 border border-hairline p-5">
               <div className="mono-label flex items-center justify-between">
                 <span>SCENARIO 2 / PREEMPTION ON VS OFF</span>
-                <Tag tone="accept">-68.5%</Tag>
+                <Tag tone="accept">-{SCENARIO_EMERGENCY.improvementPct.toFixed(1)}%</Tag>
               </div>
               <div className="mt-4 grid grid-cols-3 gap-4">
                 <div>

@@ -72,14 +72,14 @@ def render_results_page() -> None:
     st.markdown("### 3. Five-Seed Deterministic Sweep")
     st.markdown(
         """
-        To verify that preemption speedups are robust against stochastic traffic generation variance, the emergency preemption scenario was evaluated across 5 random seeds (42, 101, 202, 303, 404):
-        - **Seed 42:** 66.02% improvement
-        - **Seed 101:** 42.72% improvement
-        - **Seed 202:** 49.32% improvement
-        - **Seed 303:** 66.02% improvement
-        - **Seed 404:** 68.47% improvement
+        To verify that preemption speedups are robust against stochastic traffic generation variance, the emergency preemption scenario was evaluated across 5 random seeds (2, 4, 6, 8, 42):
+        - **Seed 2:** 73.91% improvement (138.0 s -> 36.0 s)
+        - **Seed 4:** 42.72% improvement (103.0 s -> 59.0 s)
+        - **Seed 6:** 49.32% improvement (73.0 s -> 37.0 s)
+        - **Seed 8:** 66.02% improvement (103.0 s -> 35.0 s)
+        - **Seed 42:** 67.57% improvement (111.0 s -> 36.0 s)
         
-        **Mean Travel Time Improvement:** **58.51%** | **Standard Deviation:** **10.45%** | **Positive Seed Ratio:** **5/5 (100%)**
+        **Mean Travel Time Improvement:** **59.91%** | **Standard Deviation:** **11.83%** | **Positive Seed Ratio:** **5/5 (100%)**
         """
     )
 

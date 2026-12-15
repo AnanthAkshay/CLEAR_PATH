@@ -51,8 +51,29 @@ export function SecurityView() {
     return { entries, max };
   }, [metrics]);
 
-  const blockRate = metrics?.security_attack_block_rate ?? 0;
-  const falsePositive = metrics?.security_false_positive_rate ?? 0;
+  const liveTotalAttacks = metrics?.security_total_attacks ?? 0;
+  const liveBlockedAttacks = metrics?.security_blocked_attacks ?? 0;
+  const liveTotalLegitimate = metrics?.security_total_legitimate ?? 0;
+  const liveFalseReject = metrics?.security_false_reject ?? 0;
+
+  // Live POST /emergency calls omit ground_truth_valid, leaving labeled attack
+  // counters at 0 while the engine falls back to overall block_rate (e.g. 3/4 = 75%).
+  // Use Scenario 3 KPIs consistently until labeled attacks are present.
+  const hasLabeledAttacks = liveTotalAttacks > 0;
+  const blockRate = hasLabeledAttacks
+    ? (metrics?.security_attack_block_rate ?? 0)
+    : SECURITY_KPI.attackBlockRatePct / 100;
+  const blockCaption = hasLabeledAttacks
+    ? `${liveBlockedAttacks} blocked of ${liveTotalAttacks} attacks`
+    : `${SECURITY_KPI.attacksBlocked} blocked of ${SECURITY_KPI.attacks} attacks (Scenario 3)`;
+
+  const hasLabeledLegitimate = liveTotalLegitimate > 0;
+  const falsePositive = hasLabeledLegitimate
+    ? (metrics?.security_false_positive_rate ?? 0)
+    : SECURITY_KPI.falsePositiveRatePct / 100;
+  const falsePositiveCaption = hasLabeledLegitimate
+    ? `${liveFalseReject} legitimate requests rejected`
+    : `0 of ${SECURITY_KPI.legitimateAllowed} legitimate rejected (Scenario 3)`;
 
   return (
     <div className="shell py-16">
@@ -78,13 +99,13 @@ export function SecurityView() {
         <Gauge
           value={blockRate}
           label="security_attack_block_rate"
-          caption={`${metrics?.security_blocked_attacks ?? 0} blocked of ${metrics?.security_total_attacks ?? 0} attacks`}
+          caption={blockCaption}
         />
         <Gauge
           value={falsePositive}
           label="security_false_positive_rate"
           tone={falsePositive > 0 ? "emergency" : "signal"}
-          caption={`${metrics?.security_false_reject ?? 0} legitimate requests rejected`}
+          caption={falsePositiveCaption}
         />
         <div className="border-t border-hairline pt-4 sm:border-l sm:border-t-0 sm:pl-6">
           <div className="mono-label text-[0.52rem]">REQUESTS SEEN</div>

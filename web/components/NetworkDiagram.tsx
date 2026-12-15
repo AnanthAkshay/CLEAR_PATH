@@ -85,13 +85,13 @@ export function NetworkDiagram() {
       >
         <defs>
           <linearGradient id="net-flow" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#E8E6E1" stopOpacity="0.25" />
-            <stop offset="100%" stopColor="#2BE38A" stopOpacity="0.95" />
+            <stop offset="0%" stopColor="var(--text)" stopOpacity="0.25" />
+            <stop offset="100%" stopColor="var(--signal)" stopOpacity="0.95" />
           </linearGradient>
         </defs>
 
         {/* sampled weights */}
-        <g stroke="rgba(255,255,255,0.055)" strokeWidth={0.7}>
+        <g stroke="var(--hairline)" strokeWidth={0.7}>
           {edges.map((edge, index) => (
             <line key={index} x1={edge.x1} y1={edge.y1} x2={edge.x2} y2={edge.y2} />
           ))}
@@ -111,16 +111,16 @@ export function NetworkDiagram() {
             x2={586}
             y1={TOP - 12}
             y2={BOTTOM + 6}
-            stroke="rgba(255,255,255,0.14)"
+            stroke="var(--hairline-strong)"
             strokeWidth={1}
             strokeDasharray="3 5"
           />
-          <rect x={560} y={BOTTOM + 12} width={52} height={16} fill="#0A0C0F" stroke="rgba(255,255,255,0.12)" />
+          <rect x={560} y={BOTTOM + 12} width={52} height={16} fill="var(--bg)" stroke="var(--hairline)" />
           <text
             x={586}
             y={BOTTOM + 23}
             textAnchor="middle"
-            fill="#8A8F98"
+            fill="var(--muted)"
             fontSize="7"
             fontFamily="JetBrains Mono, monospace"
             letterSpacing="0.8"
@@ -141,7 +141,7 @@ export function NetworkDiagram() {
                 cx={layer.x}
                 cy={nodeY(layerIndex, index)}
                 r={layer.radius}
-                fill={isChosen ? "#2BE38A" : onPath ? "#E8E6E1" : "#6F7681"}
+                fill={isChosen ? "var(--signal)" : onPath ? "var(--text)" : "var(--muted)"}
                 className={isChosen ? undefined : "net-node"}
                 style={isChosen ? undefined : { animationDelay: `${delay}s` }}
               />
@@ -156,7 +156,7 @@ export function NetworkDiagram() {
             x={layer.x}
             y={BOTTOM + 42}
             textAnchor="middle"
-            fill="#8A8F98"
+            fill="var(--muted)"
             fontSize="9"
             fontFamily="JetBrains Mono, monospace"
             letterSpacing="1.2"
@@ -173,7 +173,7 @@ export function NetworkDiagram() {
               <text
                 x={650}
                 y={nodeY(3, index) + 3}
-                fill={chosen ? "#2BE38A" : "#8A8F98"}
+                fill={chosen ? "var(--signal)" : "var(--muted)"}
                 fontSize="9"
                 fontFamily="JetBrains Mono, monospace"
                 letterSpacing="1"
@@ -186,7 +186,7 @@ export function NetworkDiagram() {
                   x2={648}
                   y1={nodeY(3, index) + 12}
                   y2={nodeY(3, index) + 12}
-                  stroke="#2BE38A"
+                  stroke="var(--signal)"
                   strokeWidth={1}
                 />
               ) : null}

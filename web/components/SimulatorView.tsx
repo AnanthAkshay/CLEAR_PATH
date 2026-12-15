@@ -9,7 +9,8 @@ import {
   type Metrics,
   type SimulationState,
 } from "@/lib/api";
-import { data, type Source } from "@/lib/adapter";
+import { data } from "@/lib/adapter";
+import { useApiConnection } from "@/lib/connection";
 import { BLOCK_M, hospitalById, hospitalByNode, hospitalPoint, junctionPoint, routePoints } from "@/lib/scene";
 import { GlyphPause, GlyphPlay, GlyphReset } from "./glyphs";
 import { Button, Scrubber, SectionLabel, SourceTag, Tag } from "./primitives";
@@ -69,7 +70,7 @@ export function SimulatorView() {
   const [state, setState] = useState<SimulationState | null>(null);
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [messages, setMessages] = useState<BusMessage[]>([]);
-  const [source, setSource] = useState<Source>("mock");
+  const { status, source, error: connectionError } = useApiConnection();
   const [error, setError] = useState<string | undefined>(undefined);
   const [running, setRunning] = useState(false);
   const [inspecting, setInspecting] = useState(false);
@@ -92,19 +93,33 @@ export function SimulatorView() {
   const [dispatch, setDispatch] = useState<ActiveDispatch | null>(null);
   const ambulanceStart = useRef<number | null>(null);
   const scenarioSent = useRef<Scenario | null>(null);
+  const prevSource = useRef(source);
+
+  useEffect(() => {
+    if (prevSource.current !== source) {
+      prevSource.current = source;
+      scenarioSent.current = null;
+      ambulanceStart.current = null;
+      setDispatch(null);
+      setRunning(false);
+    }
+  }, [source]);
 
   const refresh = useCallback(async () => {
+    if (status === "connecting") return;
     try {
-      const [stateResult, messagesResult] = await Promise.all([data.state(), data.messages(24)]);
+      const [stateResult, messagesResult] = await Promise.all([
+        data.state(source),
+        data.messages(120, source),
+      ]);
       setState(stateResult.data);
       setMetrics(stateResult.data.metrics_summary);
       setMessages(messagesResult.source === stateResult.source ? messagesResult.data : []);
-      setSource(stateResult.source);
-      setError(stateResult.error);
+      setError(stateResult.error ?? connectionError);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not read the simulation");
     }
-  }, []);
+  }, [status, source, connectionError]);
 
   useEffect(() => {
     refresh();
@@ -120,7 +135,7 @@ export function SimulatorView() {
   }, [state]);
 
   useEffect(() => {
-    if (!running) return;
+    if (!running || status === "connecting") return;
     let cancelled = false;
     let timer = 0;
 
@@ -130,9 +145,8 @@ export function SimulatorView() {
         if (cancelled) return;
         setState(result.data);
         setMetrics(result.data.metrics_summary);
-        setSource(result.source);
-        setError(result.error);
-        const log = await data.messages(24);
+        setError(result.error ?? connectionError);
+        const log = await data.messages(120, source);
         if (!cancelled && log.source === source) setMessages(log.data);
         timer = window.setTimeout(tickOnce, 600);
       } catch (caught) {
@@ -148,7 +162,7 @@ export function SimulatorView() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [running, source]);
+  }, [running, source, status, connectionError]);
 
   const dispatchScenario = useCallback(
     async (next: Scenario, tick: number, from: OriginId) => {
@@ -183,7 +197,12 @@ export function SimulatorView() {
               telemetry,
             });
       const result = await data.emergency(body, source);
-      const log = await data.messages(24);
+      const [stateResult, log] = await Promise.all([
+        data.state(source),
+        data.messages(120, source),
+      ]);
+      setState(stateResult.data);
+      setMetrics(stateResult.data.metrics_summary);
       if (log.source === source) setMessages(log.data);
       // Retain the initial response until a matching route notice arrives.
       setDispatch(result.data.dispatch ? { plan: result.data.dispatch, startTick: tick } : null);
@@ -192,13 +211,15 @@ export function SimulatorView() {
   );
 
   async function toggleRun() {
+    if (status === "connecting") return;
     if (running) {
       setRunning(false);
       return;
     }
     if (scenario !== "normal" && scenarioSent.current !== scenario) {
       try {
-        await dispatchScenario(scenario, state?.tick ?? 0, origin);
+        const currentTick = state?.tick ?? (await data.state(source)).data.tick;
+        await dispatchScenario(scenario, currentTick, origin);
         scenarioSent.current = scenario;
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : "Emergency request failed");
@@ -225,12 +246,12 @@ export function SimulatorView() {
   }
 
   async function seek(target: number) {
-    if (!state || target <= state.tick) return;
+    if (status === "connecting" || !state || target <= state.tick) return;
     try {
       const result = await data.step(Math.min(1000, target - state.tick), source);
       setState(result.data);
       setMetrics(result.data.metrics_summary);
-      setError(undefined);
+      setError(result.error ?? connectionError);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Simulation step failed");
     }
@@ -350,7 +371,7 @@ export function SimulatorView() {
       >
         <div className="flex items-center justify-between">
           <SectionLabel index="C">Control</SectionLabel>
-          <SourceTag source={source} error={error} />
+          <SourceTag source={status} error={error ?? connectionError} />
         </div>
         {error ? <p role="status" className="mt-2 text-xs text-emergency">{error}</p> : null}
 
@@ -415,11 +436,11 @@ export function SimulatorView() {
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button onClick={toggleRun} disabled={busy}>
+          <Button onClick={toggleRun} disabled={busy || status === "connecting"}>
             {running ? <GlyphPause size={13} /> : <GlyphPlay size={13} />}
             {running ? "Pause" : "Run"}
           </Button>
-          <Button onClick={reset} variant="ghost" disabled={busy}>
+          <Button onClick={reset} variant="ghost" disabled={busy || status === "connecting"}>
             <GlyphReset size={13} />
             Reset
           </Button>
@@ -594,9 +615,13 @@ export function SimulatorView() {
       <div className="relative z-20 border-t border-hairline bg-bg px-3 py-3 lg:absolute lg:inset-x-0 lg:bottom-0 lg:px-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <div className="flex shrink-0 items-center gap-2">
-            <span className={`h-1.5 w-1.5 ${source === "live" ? "bg-signal" : "bg-emergency"}`} />
+            <span
+              className={`h-1.5 w-1.5 ${
+                status === "live" ? "bg-signal" : status === "connecting" ? "bg-muted" : "bg-emergency"
+              }`}
+            />
             <span className="mono-label text-[0.5rem] text-muted">
-              {source === "live" ? "LIVE API" : "MOCK FALLBACK"}
+              {status === "live" ? "LIVE API" : status === "connecting" ? "CONNECTING..." : "MOCK FALLBACK"}
             </span>
             <Tag tone={state?.preemption_enabled ? "accept" : "neutral"}>
               PREEMPTION {state?.preemption_enabled ? "ON" : "OFF"}

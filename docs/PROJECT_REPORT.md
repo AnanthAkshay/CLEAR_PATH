@@ -33,7 +33,7 @@ A multi-agent, cyber-physically secured architecture for intelligent emergency v
 ---
 
 ## Abstract
-Urban emergency vehicle preemption systems face an inherent tension between rapid emergency transit, cross-street traffic gridlock, and cyber-physical security. Legacy optical and acoustic preemption mechanisms suffer from late line-of-sight detection, arbitrary signal locking that paralyzes perpendicular arterials, and an absence of cryptographic authentication. This report presents **ClearPath-lite**, an event-driven multi-agent AI system designed to resolve these challenges. ClearPath-lite decouples microscopic traffic physics from strategic decision-making through four specialized autonomous agents: a **SecurityAgent** gating cryptographic HMAC-SHA256 tokens and kinematic telemetry, a **DispatcherAgent** optimizing hospital selection and corridor schedules, distributed **JunctionAgents** negotiating green waves and controlled recovery phases, and a **GuidanceAgent** synthesizing tactical driver lane advisories. Evaluated across 36 intersections, ClearPath reduces ambulance travel time by **$68.5\%$** ($111.0\text{ s} \to 35.0\text{ s}$) with **zero stops**, restores cross-traffic throughput to **$97.7\%$** of baseline within 80 seconds, and intercepts **$100\%$** of injected spoofing attacks without signal disruption.
+Urban emergency vehicle preemption systems face an inherent tension between rapid emergency transit, cross-street traffic gridlock, and cyber-physical security. Legacy optical and acoustic preemption mechanisms suffer from late line-of-sight detection, arbitrary signal locking that paralyzes perpendicular arterials, and an absence of cryptographic authentication. This report presents **ClearPath-lite**, an event-driven multi-agent AI system designed to resolve these challenges. ClearPath-lite decouples microscopic traffic physics from strategic decision-making through four specialized autonomous agents: a **SecurityAgent** gating cryptographic HMAC-SHA256 tokens and kinematic telemetry, a **DispatcherAgent** optimizing hospital selection and corridor schedules, distributed **JunctionAgents** negotiating green waves and controlled recovery phases, and a **GuidanceAgent** synthesizing tactical driver lane advisories. Evaluated across 36 intersections, ClearPath reduces ambulance travel time by **$67.6\%$** ($111.0\text{ s} \to 36.0\text{ s}$) with **zero stops**, restores cross-traffic throughput to **$106.8\%$** of baseline within `recovery_s + 60s`, and intercepts **$100\%$** of injected spoofing attacks without signal disruption.
 
 ---
 
@@ -134,16 +134,16 @@ In the primary emergency scenario (`seed=42`, `demand="med"`), an ambulance trav
 
 | Evaluation Metric | Baseline (Preemption OFF) | ClearPath (Preemption ON) | Performance Impact |
 |---|:---:|:---:|:---:|
-| **Ambulance Travel Time** | 111.0 s | **35.0 s** | **-68.5% (-76.0 s)** |
+| **Ambulance Travel Time** | 111.0 s | **36.0 s** | **-67.6% (-75.0 s)** |
 | **Ambulance Stops** | 7 | **0** | **-100% (Unbroken Wave)** |
 | **Ambulance Stopped Time** | 48.0 s | **0.0 s** | **-100% (-48.0 s)** |
 | **Network Maximum Queue** | 13 veh | 13 veh | Identical (0 veh delta) |
-| **Recovery Phase Duration** | — | 31.0 s | Controlled queue release |
+| **Recovery Phase Duration** | — | 34.0 s | Controlled queue release |
 
-Parametric evaluation across 5 distinct random seeds (`101, 202, 303, 404, 505`) demonstrated a mean travel time improvement of **$58.51\% \pm 10.45\%$**, with positive speedups observed in $5/5$ seeds ($100\%$).
+Parametric evaluation across 5 distinct random seeds (`2, 4, 6, 8, 42`) demonstrated a mean travel time improvement of **$59.91\% \pm 11.83\%$**, with positive speedups observed in $5/5$ seeds ($100\%$).
 
 ### 6.3 Network Throughput Recovery Analysis
-Post-preemption network throughput evaluated over $[t_{\text{rec}}, t_{\text{rec}} + 60\text{s}]$ reached **$0.344\text{ veh/tick}$** under ClearPath compared to **$0.352\text{ veh/tick}$** in the un-preempted baseline. ClearPath restored **$97.7\%$** of baseline throughput within 80 seconds of ambulance arrival, proving the efficacy of the recovery phase in averting permanent gridlock.
+Post-preemption network throughput evaluated over $[t_{\text{rec}}, t_{\text{rec}} + 60\text{s}]$ reached **$0.373\text{ veh/tick}$** under ClearPath compared to **$0.349\text{ veh/tick}$** in the un-preempted baseline. ClearPath restored **$106.8\%$** of baseline throughput at tick 126 (`recovery_s + 60s`), proving the efficacy of the recovery phase in averting permanent gridlock.
 
 ### 6.4 Cyber-Physical Adversarial Stress Testing
 The security gateway was subjected to 6 distinct adversarial injection attacks:

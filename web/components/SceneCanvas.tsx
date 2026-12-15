@@ -15,6 +15,7 @@ import {
   type Hospital,
   type Point,
 } from "@/lib/scene";
+import { useTheme } from "./ThemeProvider";
 
 const SCALE = 0.01;
 const SPAN_X = (GRID_COLS - 1) * BLOCK_M * SCALE;
@@ -29,7 +30,7 @@ function sceneZ(y: number) {
 
 const HERO_PATH = ["j_0_0", "j_0_1", "j_0_2", "j_1_2", "j_2_2"];
 
-function CityBlocks() {
+function CityBlocks({ isLight }: { isLight: boolean }) {
   const items = useMemo(() => {
     const list: Array<{ x: number; z: number; h: number; color: string }> = [];
     for (let r = 0; r < GRID_ROWS; r += 1) {
@@ -39,12 +40,14 @@ function CityBlocks() {
           x: sceneX((c + 0.5) * BLOCK_M),
           z: sceneZ((r + 0.5) * BLOCK_M),
           h: 0.2 + (((r * 7 + c * 11) % 9) / 9) * 1.15,
-          color: `rgb(${Math.round(30 * shade)}, ${Math.round(34 * shade)}, ${Math.round(41 * shade)})`,
+          color: isLight
+            ? `rgb(${Math.round(218 - shade * 24)}, ${Math.round(215 - shade * 24)}, ${Math.round(207 - shade * 24)})`
+            : `rgb(${Math.round(30 * shade)}, ${Math.round(34 * shade)}, ${Math.round(41 * shade)})`,
         });
       }
     }
     return list;
-  }, []);
+  }, [isLight]);
 
   return (
     <Instances limit={items.length}>
@@ -62,7 +65,8 @@ function CityBlocks() {
   );
 }
 
-function Roads() {
+function Roads({ isLight }: { isLight: boolean }) {
+  const roadColor = isLight ? "#CBD0D8" : "#191E26";
   return (
     <group>
       {Array.from({ length: GRID_ROWS }).map((_, r) => (
@@ -72,7 +76,7 @@ function Roads() {
           rotation={[-Math.PI / 2, 0, 0]}
         >
           <planeGeometry args={[SPAN_X + 0.95, 0.18]} />
-          <meshBasicMaterial color="#191E26" />
+          <meshBasicMaterial color={roadColor} />
         </mesh>
       ))}
       {Array.from({ length: GRID_COLS }).map((_, c) => (
@@ -82,14 +86,14 @@ function Roads() {
           rotation={[-Math.PI / 2, 0, 0]}
         >
           <planeGeometry args={[0.18, SPAN_Z + 0.95]} />
-          <meshBasicMaterial color="#191E26" />
+          <meshBasicMaterial color={roadColor} />
         </mesh>
       ))}
     </group>
   );
 }
 
-function Signals({ signals }: { signals: Record<string, string> }) {
+function Signals({ signals, isLight }: { signals: Record<string, string>; isLight: boolean }) {
   const nodes = useMemo(() => {
     return Object.entries(signals)
       .map(([id, phase]) => {
@@ -105,7 +109,7 @@ function Signals({ signals }: { signals: Record<string, string> }) {
       {nodes.map((node) => (
         <mesh key={node.id} position={[node.x, 0.03, node.z]} rotation={[-Math.PI / 2, 0, 0]}>
           <circleGeometry args={[0.08, 16]} />
-          <meshBasicMaterial color={toneColor(signalTone(node.phase))} toneMapped={false} />
+          <meshBasicMaterial color={toneColor(signalTone(node.phase), isLight)} toneMapped={false} />
         </mesh>
       ))}
     </group>
@@ -116,14 +120,18 @@ function Ambulance({
   path,
   progress,
   auto,
+  isLight,
 }: {
   path: Point[];
   progress: number;
   auto: boolean;
+  isLight: boolean;
 }) {
   const group = useRef<THREE.Group>(null);
   const light = useRef<THREE.PointLight>(null);
+  const pulseRef = useRef<THREE.Mesh>(null);
   const current = useRef(0);
+  const emgHex = isLight ? "#D9381E" : "#FF4D2E";
 
   const points = useMemo(() => path.map((point) => [sceneX(point.x), sceneZ(point.y)] as const), [path]);
 
@@ -132,12 +140,12 @@ function Ambulance({
       points.map(([x, z]) => new THREE.Vector3(x, 0.02, z)),
     );
     const material = new THREE.LineBasicMaterial({
-      color: "#FF4D2E",
+      color: emgHex,
       transparent: true,
-      opacity: 0.22,
+      opacity: isLight ? 0.45 : 0.22,
     });
     return new THREE.Line(geometry, material);
-  }, [points]);
+  }, [points, emgHex, isLight]);
 
   useEffect(
     () => () => {
@@ -167,29 +175,38 @@ function Ambulance({
     if (light.current) {
       light.current.intensity = 1.5 + Math.sin(state.clock.elapsedTime * 7) * 0.9;
     }
+    if (pulseRef.current) {
+      const s = 1 + Math.sin(state.clock.elapsedTime * 6) * 0.22;
+      pulseRef.current.scale.set(s, s, 1);
+    }
   });
 
   return (
     <>
       <primitive object={trail} />
       <group ref={group}>
+        <mesh ref={pulseRef} position={[0, -0.065, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[0.16, 0.21, 32]} />
+          <meshBasicMaterial color={emgHex} toneMapped={false} transparent opacity={isLight ? 0.65 : 0.55} />
+        </mesh>
         <mesh>
           <boxGeometry args={[0.28, 0.14, 0.17]} />
           <meshStandardMaterial
-            color="#FF4D2E"
-            emissive="#FF4D2E"
-            emissiveIntensity={0.85}
+            color={emgHex}
+            emissive={emgHex}
+            emissiveIntensity={isLight ? 0.45 : 0.85}
             roughness={0.4}
           />
         </mesh>
-        <pointLight ref={light} color="#FF4D2E" distance={2.6} intensity={2} />
+        <pointLight ref={light} color={emgHex} distance={2.6} intensity={2} />
       </group>
     </>
   );
 }
 
 /** Flat ribbon laid along the planned corridor so the whole route reads at a glance. */
-function Corridor({ path }: { path: Point[] }) {
+function Corridor({ path, isLight }: { path: Point[]; isLight: boolean }) {
+  const sigHex = isLight ? "#0D8A53" : "#2BE38A";
   const geometry = useMemo(() => {
     const points = path.map((point) => [sceneX(point.x), sceneZ(point.y)] as const);
     const halfWidth = 0.085;
@@ -226,10 +243,10 @@ function Corridor({ path }: { path: Point[] }) {
     <group>
       <mesh geometry={geometry}>
         <meshBasicMaterial
-          color="#2BE38A"
+          color={sigHex}
           toneMapped={false}
           transparent
-          opacity={0.3}
+          opacity={isLight ? 0.36 : 0.3}
           depthWrite={false}
           side={THREE.DoubleSide}
         />
@@ -241,16 +258,18 @@ function Corridor({ path }: { path: Point[] }) {
           rotation={[-Math.PI / 2, 0, 0]}
         >
           <ringGeometry args={[0.055, 0.072, 20]} />
-          <meshBasicMaterial color="#2BE38A" toneMapped={false} transparent opacity={0.5} />
+          <meshBasicMaterial color={sigHex} toneMapped={false} transparent opacity={isLight ? 0.65 : 0.5} />
         </mesh>
       ))}
     </group>
   );
 }
 
-function HospitalMarker({ hospital }: { hospital: Hospital }) {
+function HospitalMarker({ hospital, isLight }: { hospital: Hospital; isLight: boolean }) {
   const beacon = useRef<THREE.Mesh>(null);
   const point = hospitalPoint(hospital);
+  const sigHex = isLight ? "#0D8A53" : "#2BE38A";
+  const crossHex = isLight ? "#FFFFFF" : "#0A0C0F";
 
   useFrame((state) => {
     if (!beacon.current) return;
@@ -266,27 +285,27 @@ function HospitalMarker({ hospital }: { hospital: Hospital }) {
     <group position={[x, 0, z]}>
       <mesh ref={beacon} position={[0, 0.026, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <ringGeometry args={[0.115, 0.145, 36]} />
-        <meshBasicMaterial color="#2BE38A" toneMapped={false} transparent opacity={0.9} />
+        <meshBasicMaterial color={sigHex} toneMapped={false} transparent opacity={0.9} />
       </mesh>
       <mesh position={[0, 0.022, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <circleGeometry args={[0.1, 28]} />
-        <meshBasicMaterial color="#2BE38A" toneMapped={false} transparent opacity={0.16} />
+        <meshBasicMaterial color={sigHex} toneMapped={false} transparent opacity={isLight ? 0.28 : 0.16} />
       </mesh>
       {/* Red-cross-free medical cross, built from two bars. */}
       <mesh position={[0, 0.031, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[0.11, 0.032]} />
-        <meshBasicMaterial color="#0A0C0F" toneMapped={false} />
+        <meshBasicMaterial color={crossHex} toneMapped={false} />
       </mesh>
       <mesh position={[0, 0.031, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[0.032, 0.11]} />
-        <meshBasicMaterial color="#0A0C0F" toneMapped={false} />
+        <meshBasicMaterial color={crossHex} toneMapped={false} />
       </mesh>
       <mesh position={[0, 0.36, 0]}>
         <boxGeometry args={[0.012, 0.7, 0.012]} />
-        <meshBasicMaterial color="#2BE38A" toneMapped={false} transparent opacity={0.45} />
+        <meshBasicMaterial color={sigHex} toneMapped={false} transparent opacity={0.45} />
       </mesh>
       <Html position={[0, 0.82, 0]} center style={{ pointerEvents: "none" }} zIndexRange={[30, 0]}>
-        <div className="whitespace-nowrap border border-signal/40 bg-bg/90 px-2 py-1 text-center font-mono text-[0.55rem] uppercase leading-[1.6] tracking-[0.14em] text-signal">
+        <div className="whitespace-nowrap border border-signal/40 bg-bg/95 px-2 py-1 text-center font-mono text-[0.55rem] uppercase leading-[1.6] tracking-[0.14em] text-signal">
           {hospital.id}
           <span className="mt-0.5 block text-[0.5rem] normal-case tracking-normal text-muted">
             {hospital.name}
@@ -322,6 +341,8 @@ export default function SceneCanvas({
   frameloop?: "always" | "demand" | "never";
   hospital?: Hospital | null;
 }) {
+  const { theme } = useTheme();
+  const isLight = theme === "light";
   const planned = Boolean(ambulancePath && ambulancePath.length > 1);
   const path = useMemo<Point[]>(() => {
     if (ambulancePath && ambulancePath.length > 1) return ambulancePath;
@@ -329,6 +350,9 @@ export default function SceneCanvas({
       (point): point is Point => point !== null,
     );
   }, [ambulancePath]);
+
+  const bgHex = isLight ? "#F6F5F0" : "#0A0C0F";
+  const groundHex = isLight ? "#EAE7DD" : "#080A0D";
 
   return (
     <div className={className}>
@@ -339,22 +363,22 @@ export default function SceneCanvas({
         camera={{ position: [10, 9, 10], zoom: 76, near: -100, far: 300 }}
         gl={{ antialias: true, alpha: false }}
       >
-        <color attach="background" args={["#0A0C0F"]} />
-        <fog attach="fog" args={["#0A0C0F", 17, 34]} />
-        <ambientLight intensity={0.65} />
-        <directionalLight position={[7, 10, 5]} intensity={1.35} color="#d6dde6" />
-        <directionalLight position={[-6, 5, -4]} intensity={0.35} color="#8fa3b8" />
+        <color attach="background" args={[bgHex]} />
+        <fog attach="fog" args={[bgHex, 17, 34]} />
+        <ambientLight intensity={isLight ? 1.1 : 0.65} />
+        <directionalLight position={[7, 10, 5]} intensity={isLight ? 1.45 : 1.35} color={isLight ? "#ffffff" : "#d6dde6"} />
+        <directionalLight position={[-6, 5, -4]} intensity={isLight ? 0.55 : 0.35} color={isLight ? "#e2e6ed" : "#8fa3b8"} />
         <Rig />
         <mesh position={[0, -0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <planeGeometry args={[26, 26]} />
-          <meshBasicMaterial color="#080A0D" />
+          <meshBasicMaterial color={groundHex} />
         </mesh>
-        <Roads />
-        <CityBlocks />
-        <Signals signals={signals} />
-        {planned ? <Corridor path={path} /> : null}
-        {hospital ? <HospitalMarker hospital={hospital} /> : null}
-        <Ambulance path={path} progress={progress} auto={auto} />
+        <Roads isLight={isLight} />
+        <CityBlocks isLight={isLight} />
+        <Signals signals={signals} isLight={isLight} />
+        {planned ? <Corridor path={path} isLight={isLight} /> : null}
+        {hospital ? <HospitalMarker hospital={hospital} isLight={isLight} /> : null}
+        <Ambulance path={path} progress={progress} auto={auto} isLight={isLight} />
         <AdaptiveDpr pixelated />
       </Canvas>
     </div>

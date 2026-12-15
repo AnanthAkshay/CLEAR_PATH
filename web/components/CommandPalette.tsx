@@ -142,7 +142,7 @@ export function CommandPalette() {
                     onClick={() => go(item.href)}
                     onMouseEnter={() => setActive(index)}
                     className={`flex w-full items-baseline justify-between gap-4 border-b border-hairline px-4 py-3 text-left transition-colors duration-300 ease-instrument ${
-                      index === active ? "bg-white/[0.04]" : ""
+                      index === active ? "bg-[var(--hover-tint)]" : ""
                     }`}
                   >
                     <span className="text-[0.9rem] text-ink">{item.label}</span>

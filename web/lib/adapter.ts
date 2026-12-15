@@ -101,13 +101,13 @@ function buildSignals(): Record<string, string> {
 
 function buildMetrics(): Metrics {
   const completed =
-    mock.dispatchTick !== null && mock.tick - mock.dispatchTick >= 35 ? 35 : null;
+    mock.dispatchTick !== null && mock.tick - mock.dispatchTick >= 36 ? 36 : null;
   return {
     ticks_elapsed: mock.tick,
     ambulance_travel_time_s: completed,
     ambulance_stops: 0,
     ambulance_stopped_time_s: 0,
-    ambulance_improvement_pct: completed !== null ? 68.5 : null,
+    ambulance_improvement_pct: completed !== null ? 67.57 : null,
     cross_delay_avg_s: 0,
     cross_delay_p95_s: 0,
     network_throughput: mock.tick > 0 ? 1.15 : 0,
@@ -371,23 +371,28 @@ async function withFallback<T>(
 }
 
 export const data = {
-  health: (): Promise<AdapterResult<HealthResponse>> =>
-    withFallback(liveApi.health, () => ({
-      status: "ok",
-      service: "clearpath-lite-mock",
-      tick: mock.tick,
-    })),
+  health: (source?: Source): Promise<AdapterResult<HealthResponse>> =>
+    withFallback(
+      liveApi.health,
+      () => ({
+        status: "ok",
+        service: "clearpath-lite-mock",
+        tick: mock.tick,
+      }),
+      source,
+    ),
 
-  state: (): Promise<AdapterResult<SimulationState>> =>
-    withFallback(liveApi.state, () => buildState()),
+  state: (source?: Source): Promise<AdapterResult<SimulationState>> =>
+    withFallback(liveApi.state, () => buildState(), source),
 
-  metrics: (): Promise<AdapterResult<Metrics>> =>
-    withFallback(liveApi.metrics, () => buildMetrics()),
+  metrics: (source?: Source): Promise<AdapterResult<Metrics>> =>
+    withFallback(liveApi.metrics, () => buildMetrics(), source),
 
-  messages: (limit = 50): Promise<AdapterResult<BusMessage[]>> =>
+  messages: (limit = 50, source?: Source): Promise<AdapterResult<BusMessage[]>> =>
     withFallback(
       () => liveApi.messages(limit),
       () => mock.messages.slice(-limit),
+      source,
     ),
 
   step: (n = 1, source?: Source): Promise<AdapterResult<SimulationState>> =>

@@ -4,9 +4,9 @@
  */
 
 export const PROJECT_FACTS = {
-  tests: 114,
+  tests: 121,
   safetyViolations: 0,
-  meanImprovementPct: 58.51,
+  meanImprovementPct: 59.91,
 } as const;
 
 export interface PolicyBenchmark {
@@ -113,27 +113,30 @@ export const SECURITY_KPI = {
   signalOverridesFromAttacks: 0,
 } as const;
 
-/** Section 3 of docs/RESULTS.md: Scenario 2 Emergency Preemption vs Baseline. */
+/** Section 3 of docs/RESULTS.md: Scenario 2 Emergency Preemption vs Baseline (seed=42, demand="med"). */
 export const SCENARIO_EMERGENCY = {
   baseline: {
     ambulance_travel_time_s: 111.0,
     ambulance_stops: 7,
     ambulance_stopped_time_s: 48.0,
-    network_throughput: 1.0,
-    network_avg_speed_mps: 6.9,
+    network_throughput: 0.9533,
+    network_avg_speed_mps: 6.866,
+    recovery_throughput_veh_t: 0.3492,
   },
   clearpath: {
-    ambulance_travel_time_s: 35.0,
+    ambulance_travel_time_s: 36.0,
     ambulance_stops: 0,
     ambulance_stopped_time_s: 0.0,
-    network_throughput: 0.9,
-    network_avg_speed_mps: 6.8,
-    recovery_duration_s: 31.0,
-    throughput_recovery_ratio: 0.977,
+    network_throughput: 0.9533,
+    network_avg_speed_mps: 6.956,
+    recovery_duration_s: 34.0,
+    recovery_throughput_veh_t: 0.373,
+    throughput_recovery_ratio: 1.0682,
   },
+  improvementPct: 67.57,
   messages: {
-    baseline: 187,
-    clearpath: 74,
+    baseline: 336,
+    clearpath: 197,
   },
 } as const;
 
@@ -144,18 +147,18 @@ export interface SeedSweepRow {
   improvementPct: number;
 }
 
-/** Section 5 of docs/RESULTS.md: 5-seed robustness sweep. */
+/** Section 5 of docs/RESULTS.md: 5-seed robustness sweep (tests/test_scenarios.py seeds [2, 4, 6, 8, 42]). */
 export const SEED_SWEEP: SeedSweepRow[] = [
-  { seed: 101, baselineS: 103.0, clearpathS: 35.0, improvementPct: 66.02 },
-  { seed: 202, baselineS: 61.0, clearpathS: 35.0, improvementPct: 42.72 },
-  { seed: 303, baselineS: 69.0, clearpathS: 35.0, improvementPct: 49.32 },
-  { seed: 404, baselineS: 103.0, clearpathS: 35.0, improvementPct: 66.02 },
-  { seed: 505, baselineS: 111.0, clearpathS: 35.0, improvementPct: 68.47 },
+  { seed: 2, baselineS: 138.0, clearpathS: 36.0, improvementPct: 73.91 },
+  { seed: 4, baselineS: 103.0, clearpathS: 59.0, improvementPct: 42.72 },
+  { seed: 6, baselineS: 73.0, clearpathS: 37.0, improvementPct: 49.32 },
+  { seed: 8, baselineS: 103.0, clearpathS: 35.0, improvementPct: 66.02 },
+  { seed: 42, baselineS: 111.0, clearpathS: 36.0, improvementPct: 67.57 },
 ];
 
 export const SEED_SUMMARY = {
-  meanImprovementPct: 58.51,
-  stdDevPct: 10.45,
+  meanImprovementPct: 59.91,
+  stdDevPct: 11.83,
   positiveSeeds: 5,
   totalSeeds: 5,
 } as const;

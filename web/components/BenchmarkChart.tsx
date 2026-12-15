@@ -137,14 +137,14 @@ export function BenchmarkChart() {
                   x2={W - PAD.right}
                   y1={ty}
                   y2={ty}
-                  stroke="rgba(255,255,255,0.07)"
+                  stroke="var(--hairline)"
                   strokeWidth={1}
                 />
                 <text
                   x={PAD.left - 12}
                   y={ty + 3}
                   textAnchor="end"
-                  fill="#8A8F98"
+                  fill="var(--muted)"
                   fontSize="9"
                   fontFamily="JetBrains Mono, monospace"
                   letterSpacing="1"
@@ -161,7 +161,7 @@ export function BenchmarkChart() {
             x2={PAD.left}
             y1={PAD.top}
             y2={PAD.top + INNER_H}
-            stroke="rgba(255,255,255,0.16)"
+            stroke="var(--hairline-strong)"
             strokeWidth={1}
           />
           {/* x axis hairline */}
@@ -170,7 +170,7 @@ export function BenchmarkChart() {
             x2={W - PAD.right}
             y1={PAD.top + INNER_H}
             y2={PAD.top + INNER_H}
-            stroke="rgba(255,255,255,0.16)"
+            stroke="var(--hairline-strong)"
             strokeWidth={1}
           />
 
@@ -182,11 +182,11 @@ export function BenchmarkChart() {
                 x2={X[hover]}
                 y1={PAD.top - 6}
                 y2={PAD.top + INNER_H}
-                stroke="rgba(255,255,255,0.32)"
+                stroke="var(--muted)"
                 strokeWidth={1}
                 strokeDasharray="2 4"
               />
-              <circle cx={X[hover]} cy={y[hover]} r={9} fill="none" stroke="#E8E6E1" strokeWidth={1} opacity={0.35} />
+              <circle cx={X[hover]} cy={y[hover]} r={9} fill="none" stroke="var(--text)" strokeWidth={1} opacity={0.35} />
             </g>
           ) : null}
 
@@ -196,7 +196,7 @@ export function BenchmarkChart() {
               key={`segment-${index}`}
               x1={X[index]}
               x2={X[index + 1]}
-              stroke={index === 1 ? "#2BE38A" : "#8A8F98"}
+              stroke={index === 1 ? "var(--signal)" : "var(--muted)"}
               strokeWidth={1.5}
               initial={false}
               animate={{ y1: y[index], y2: y[index + 1] }}
@@ -213,8 +213,8 @@ export function BenchmarkChart() {
                 animate={{ cy: y[index] }}
                 transition={{ duration: 0.65, ease: EASE }}
                 r={index === 2 ? 5 : 4}
-                fill="#0A0C0F"
-                stroke={index === 2 ? "#2BE38A" : "#E8E6E1"}
+                fill="var(--bg)"
+                stroke={index === 2 ? "var(--signal)" : "var(--text)"}
                 strokeWidth={1.4}
               />
               <motion.text
@@ -223,7 +223,7 @@ export function BenchmarkChart() {
                 animate={{ y: y[index] - 16 }}
                 transition={{ duration: 0.65, ease: EASE }}
                 textAnchor="middle"
-                fill={index === 2 ? "#2BE38A" : "#E8E6E1"}
+                fill={index === 2 ? "var(--signal)" : "var(--text)"}
                 fontSize="13"
                 fontFamily="JetBrains Mono, monospace"
                 letterSpacing="0.5"
@@ -234,7 +234,7 @@ export function BenchmarkChart() {
                 x={X[index]}
                 y={H - 28}
                 textAnchor="middle"
-                fill={hover === index ? "#E8E6E1" : "#8A8F98"}
+                fill={hover === index ? "var(--text)" : "var(--muted)"}
                 fontSize="9"
                 fontFamily="JetBrains Mono, monospace"
                 letterSpacing="1.4"

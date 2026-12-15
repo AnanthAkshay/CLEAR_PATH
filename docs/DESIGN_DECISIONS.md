@@ -27,7 +27,7 @@ Build an internal, microscopic 2D traffic simulator in pure Python using Network
 - **Aimsun / VISSIM:** Proprietary, closed-source, and incompatible with open-source hackathon benchmarks.
 
 #### Consequences
-- **Positive:** Blazing execution speed (900 ticks execute in $<11\text{ s}$ on a CPU); zero external C++ dependencies; 100% reproducible execution in pure Python; instant test suite runs (114 tests pass in $<9\text{ s}$).
+- **Positive:** Blazing execution speed (900 ticks execute in $<11\text{ s}$ on a CPU); zero external C++ dependencies; 100% reproducible execution in pure Python; rapid full test suite execution (121 tests pass in ~22 s).
 - **Negative:** Omits complex continuous 3D vehicle dynamics, vehicle yaw angles, lateral overtaking friction, and multi-modal traffic (pedestrians/bicycles).
 
 ---
@@ -81,7 +81,7 @@ Implement distributed sequential negotiation: the `DispatcherAgent` issues sched
 
 #### Consequences
 - **Positive:** Resilient to partial network partition; local intersections reject reservations if cross-queues are undrainable; prevents city-wide gridlock through autonomous recovery cycles.
-- **Negative:** Requires multi-hop message exchanges (74 messages per corridor run) and timeout handling for dropped messages.
+- **Negative:** Requires multi-hop message exchanges (197 messages in the medium-demand emergency run; 74 in low-demand) and timeout handling for dropped messages.
 
 ---
 

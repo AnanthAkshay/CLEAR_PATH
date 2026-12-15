@@ -27,6 +27,7 @@ import {
   type CarSpec,
 } from "@/lib/city";
 import { STAGE_POSES, StageVisuals } from "./StageVisuals";
+import { useTheme } from "./ThemeProvider";
 
 const CAR_LEN = 5.2 * M2U;
 const CAR_W = 2.2 * M2U;
@@ -34,7 +35,8 @@ const ROAD_LENGTH = SPAN_M * M2U + 1.6;
 const ROAD_WIDTH = ROAD_W_M * M2U;
 const TRAIL_SAMPLES = 36;
 
-const BUILDING_COLORS = ["#3A4351", "#333B47", "#414B5A", "#2E3540", "#37404D"];
+const BUILDING_COLORS_DARK = ["#3A4351", "#333B47", "#414B5A", "#2E3540", "#37404D"];
+const BUILDING_COLORS_LIGHT = ["#D2CEC5", "#C9C5BC", "#DAD6CE", "#BFBBB2", "#CCC8BF"];
 
 /* ------------------------------------------------------------------ glow -- */
 
@@ -83,11 +85,12 @@ interface Building {
   color: string;
 }
 
-function buildLayout() {
+function buildLayout(isLight: boolean) {
   const random = mulberry32(0x1a2b3c);
   const blocks: Block[] = [];
   const buildings: Building[] = [];
   const inner = BLOCK_M - ROAD_W_M;
+  const palette = isLight ? BUILDING_COLORS_LIGHT : BUILDING_COLORS_DARK;
 
   for (let r = 0; r < GRID - 1; r += 1) {
     for (let c = 0; c < GRID - 1; c += 1) {
@@ -111,7 +114,7 @@ function buildLayout() {
           w: wM * M2U,
           d: dM * M2U,
           h: hM * M2U,
-          color: BUILDING_COLORS[Math.floor(random() * BUILDING_COLORS.length)],
+          color: palette[Math.floor(random() * palette.length)],
         });
       }
     }
@@ -123,8 +126,8 @@ function buildLayout() {
 
 /* ------------------------------------------------------------------ city -- */
 
-function City({ glow }: { glow: THREE.Texture | null }) {
-  const { blocks, buildings } = useMemo(buildLayout, []);
+function City({ glow, isLight }: { glow: THREE.Texture | null; isLight: boolean }) {
+  const { blocks, buildings } = useMemo(() => buildLayout(isLight), [isLight]);
   const blockRef = useRef<THREE.InstancedMesh>(null);
   const buildingRef = useRef<THREE.InstancedMesh>(null);
   const roads = useMemo(() => Array.from({ length: GRID }, (_, index) => index), []);
@@ -164,11 +167,15 @@ function City({ glow }: { glow: THREE.Texture | null }) {
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }, [buildings]);
 
+  const roadColor = isLight ? "#B7BEC8" : "#232B36";
+  const groundColor = isLight ? "#ECE9DF" : "#0E1218";
+  const blockColor = isLight ? "#E2DFD5" : "#1C222B";
+
   return (
     <group>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]}>
         <planeGeometry args={[30, 30]} />
-        <meshBasicMaterial color="#0E1218" />
+        <meshBasicMaterial color={groundColor} />
       </mesh>
 
       {roads.map((index) => (
@@ -178,7 +185,7 @@ function City({ glow }: { glow: THREE.Texture | null }) {
           rotation={[-Math.PI / 2, 0, 0]}
         >
           <planeGeometry args={[ROAD_LENGTH, ROAD_WIDTH]} />
-          <meshStandardMaterial color="#232B36" roughness={1} metalness={0} />
+          <meshStandardMaterial color={roadColor} roughness={1} metalness={0} />
         </mesh>
       ))}
       {roads.map((index) => (
@@ -188,7 +195,7 @@ function City({ glow }: { glow: THREE.Texture | null }) {
           rotation={[-Math.PI / 2, 0, 0]}
         >
           <planeGeometry args={[ROAD_WIDTH, ROAD_LENGTH]} />
-          <meshStandardMaterial color="#232B36" roughness={1} metalness={0} />
+          <meshStandardMaterial color={roadColor} roughness={1} metalness={0} />
         </mesh>
       ))}
 
@@ -198,7 +205,7 @@ function City({ glow }: { glow: THREE.Texture | null }) {
         frustumCulled={false}
       >
         <planeGeometry args={[1, 1]} />
-        <meshStandardMaterial color="#1C222B" roughness={1} metalness={0} />
+        <meshStandardMaterial color={blockColor} roughness={1} metalness={0} />
       </instancedMesh>
 
       <instancedMesh
@@ -214,11 +221,11 @@ function City({ glow }: { glow: THREE.Texture | null }) {
         <planeGeometry args={[16, 16]} />
         <meshBasicMaterial
           map={glow ?? undefined}
-          color="#151C24"
+          color={isLight ? "#DFDBD0" : "#151C24"}
           transparent
-          opacity={0.5}
+          opacity={isLight ? 0.45 : 0.5}
           depthWrite={false}
-          blending={THREE.AdditiveBlending}
+          blending={isLight ? THREE.NormalBlending : THREE.AdditiveBlending}
           toneMapped={false}
           fog={false}
         />
@@ -256,7 +263,7 @@ const LAMPS: Lamp[] = Array.from({ length: GRID }).flatMap((_, r) =>
   ]),
 ).flat();
 
-function Signals({ glow }: { glow: THREE.Texture | null }) {
+function Signals({ glow, isLight }: { glow: THREE.Texture | null; isLight: boolean }) {
   const haloRef = useRef<THREE.Points>(null);
   const coreRef = useRef<THREE.Points>(null);
   const poleRef = useRef<THREE.InstancedMesh>(null);
@@ -271,19 +278,19 @@ function Signals({ glow }: { glow: THREE.Texture | null }) {
     });
     return {
       haloPosition,
-      haloColor: new Float32Array(count * 3),
+      haloColor: new Float32Array(count * 4),
       corePosition,
-      coreColor: new Float32Array(count * 3),
+      coreColor: new Float32Array(count * 4),
     };
   }, []);
 
   const colors = useMemo(
     () => ({
-      green: new THREE.Color("#2BE38A"),
-      red: new THREE.Color("#FF4D2E"),
+      green: new THREE.Color(isLight ? "#0D8A53" : "#2BE38A"),
+      red: new THREE.Color(isLight ? "#D9381E" : "#FF4D2E"),
       scratch: new THREE.Color(),
     }),
-    [],
+    [isLight],
   );
 
   useEffect(() => {
@@ -311,36 +318,57 @@ function Signals({ glow }: { glow: THREE.Texture | null }) {
       const source = open ? colors.green : colors.red;
       const strength = (open ? 1 : 0.72) * pulse;
 
-      colors.scratch.copy(source).multiplyScalar(strength * 0.5);
-      colors.scratch.toArray(buffers.haloColor, index * 3);
-      colors.scratch.copy(source).multiplyScalar(Math.min(1, strength * 0.95));
-      colors.scratch.toArray(buffers.coreColor, index * 3);
+      if (isLight) {
+        buffers.haloColor[index * 4] = source.r;
+        buffers.haloColor[index * 4 + 1] = source.g;
+        buffers.haloColor[index * 4 + 2] = source.b;
+        buffers.haloColor[index * 4 + 3] = 0.52 * strength;
+
+        buffers.coreColor[index * 4] = source.r;
+        buffers.coreColor[index * 4 + 1] = source.g;
+        buffers.coreColor[index * 4 + 2] = source.b;
+        buffers.coreColor[index * 4 + 3] = Math.min(1, 0.98 * strength);
+      } else {
+        colors.scratch.copy(source).multiplyScalar(strength * 0.5);
+        buffers.haloColor[index * 4] = colors.scratch.r;
+        buffers.haloColor[index * 4 + 1] = colors.scratch.g;
+        buffers.haloColor[index * 4 + 2] = colors.scratch.b;
+        buffers.haloColor[index * 4 + 3] = 1;
+
+        colors.scratch.copy(source).multiplyScalar(Math.min(1, strength * 0.95));
+        buffers.coreColor[index * 4] = colors.scratch.r;
+        buffers.coreColor[index * 4 + 1] = colors.scratch.g;
+        buffers.coreColor[index * 4 + 2] = colors.scratch.b;
+        buffers.coreColor[index * 4 + 3] = 1;
+      }
     });
 
     (haloGeometry.getAttribute("color") as THREE.BufferAttribute).needsUpdate = true;
     (coreGeometry.getAttribute("color") as THREE.BufferAttribute).needsUpdate = true;
   });
 
+  const blend = isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
+
   return (
     <group>
       <instancedMesh ref={poleRef} args={[undefined, undefined, LAMPS.length]} frustumCulled={false}>
         <boxGeometry args={[0.008, 0.05, 0.008]} />
-        <meshStandardMaterial color="#2A3038" roughness={1} metalness={0} />
+        <meshStandardMaterial color={isLight ? "#7A8290" : "#2A3038"} roughness={1} metalness={0} />
       </instancedMesh>
 
       <points ref={haloRef} frustumCulled={false}>
         <bufferGeometry>
           <bufferAttribute attach="attributes-position" args={[buffers.haloPosition, 3]} />
-          <bufferAttribute attach="attributes-color" args={[buffers.haloColor, 3]} />
+          <bufferAttribute attach="attributes-color" args={[buffers.haloColor, 4]} />
         </bufferGeometry>
         <pointsMaterial
           map={glow ?? undefined}
-          size={34}
+          size={isLight ? 28 : 34}
           sizeAttenuation={false}
           vertexColors
           transparent
           depthWrite={false}
-          blending={THREE.AdditiveBlending}
+          blending={blend}
           toneMapped={false}
           fog={false}
         />
@@ -349,16 +377,16 @@ function Signals({ glow }: { glow: THREE.Texture | null }) {
       <points ref={coreRef} frustumCulled={false}>
         <bufferGeometry>
           <bufferAttribute attach="attributes-position" args={[buffers.corePosition, 3]} />
-          <bufferAttribute attach="attributes-color" args={[buffers.coreColor, 3]} />
+          <bufferAttribute attach="attributes-color" args={[buffers.coreColor, 4]} />
         </bufferGeometry>
         <pointsMaterial
           map={glow ?? undefined}
-          size={9}
+          size={isLight ? 10 : 9}
           sizeAttenuation={false}
           vertexColors
           transparent
           depthWrite={false}
-          blending={THREE.AdditiveBlending}
+          blending={blend}
           toneMapped={false}
           fog={false}
         />
@@ -466,7 +494,7 @@ function Traffic({ cars }: { cars: CarSpec[] }) {
 
 /* -------------------------------------------------------------- ambulance -- */
 
-function Ambulance({ glow }: { glow: THREE.Texture | null }) {
+function Ambulance({ glow, isLight }: { glow: THREE.Texture | null; isLight: boolean }) {
   const groupRef = useRef<THREE.Group>(null);
   const haloRef = useRef<THREE.Sprite>(null);
   const trailRef = useRef<THREE.Points>(null);
@@ -474,7 +502,7 @@ function Ambulance({ glow }: { glow: THREE.Texture | null }) {
   const trail = useMemo(
     () => ({
       position: new Float32Array(TRAIL_SAMPLES * 3),
-      color: new Float32Array(TRAIL_SAMPLES * 3),
+      color: new Float32Array(TRAIL_SAMPLES * 4),
     }),
     [],
   );
@@ -492,7 +520,7 @@ function Ambulance({ glow }: { glow: THREE.Texture | null }) {
 
     const flicker = 0.78 + Math.sin(t * 11) * 0.14 + Math.sin(t * 23) * 0.06;
     if (haloRef.current) {
-      (haloRef.current.material as THREE.SpriteMaterial).opacity = 0.5 * flicker;
+      (haloRef.current.material as THREE.SpriteMaterial).opacity = (isLight ? 0.65 : 0.5) * flicker;
     }
 
     for (let k = 0; k < TRAIL_SAMPLES; k += 1) {
@@ -501,9 +529,17 @@ function Ambulance({ glow }: { glow: THREE.Texture | null }) {
       trail.position[k * 3 + 1] = 0.028;
       trail.position[k * 3 + 2] = u(zM);
       const fade = onScreen ? Math.pow(1 - k / TRAIL_SAMPLES, 1.7) * 0.9 : 0;
-      trail.color[k * 3] = fade;
-      trail.color[k * 3 + 1] = fade * 0.22;
-      trail.color[k * 3 + 2] = fade * 0.12;
+      if (isLight) {
+        trail.color[k * 4] = 0.85;
+        trail.color[k * 4 + 1] = 0.22;
+        trail.color[k * 4 + 2] = 0.12;
+        trail.color[k * 4 + 3] = fade;
+      } else {
+        trail.color[k * 4] = fade;
+        trail.color[k * 4 + 1] = fade * 0.22;
+        trail.color[k * 4 + 2] = fade * 0.12;
+        trail.color[k * 4 + 3] = 1;
+      }
     }
 
     const geometry = trailRef.current?.geometry;
@@ -513,22 +549,25 @@ function Ambulance({ glow }: { glow: THREE.Texture | null }) {
     }
   });
 
+  const blend = isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
+  const emgHex = isLight ? "#D9381E" : "#FF4D2E";
+
   return (
     <>
       <points ref={trailRef} frustumCulled={false}>
         <bufferGeometry>
           <bufferAttribute attach="attributes-position" args={[trail.position, 3]} />
-          <bufferAttribute attach="attributes-color" args={[trail.color, 3]} />
+          <bufferAttribute attach="attributes-color" args={[trail.color, 4]} />
         </bufferGeometry>
         <pointsMaterial
           map={glow ?? undefined}
-          size={26}
+          size={isLight ? 22 : 26}
           sizeAttenuation={false}
           vertexColors
           transparent
           opacity={0.9}
           depthWrite={false}
-          blending={THREE.AdditiveBlending}
+          blending={blend}
           toneMapped={false}
           fog={false}
         />
@@ -537,7 +576,7 @@ function Ambulance({ glow }: { glow: THREE.Texture | null }) {
       <group ref={groupRef}>
         <mesh position={[0, 0.035, 0]}>
           <boxGeometry args={[0.12, 0.042, 0.052]} />
-          <meshStandardMaterial color="#D6D2CA" roughness={0.9} metalness={0.05} />
+          <meshStandardMaterial color={isLight ? "#FFFFFF" : "#D6D2CA"} roughness={0.9} metalness={0.05} />
         </mesh>
         <mesh position={[-0.038, 0.062, 0]}>
           <boxGeometry args={[0.044, 0.018, 0.042]} />
@@ -545,16 +584,16 @@ function Ambulance({ glow }: { glow: THREE.Texture | null }) {
         </mesh>
         <mesh position={[0, 0.07, 0]}>
           <boxGeometry args={[0.02, 0.01, 0.04]} />
-          <meshBasicMaterial color="#FF4D2E" toneMapped={false} />
+          <meshBasicMaterial color={emgHex} toneMapped={false} />
         </mesh>
         <sprite ref={haloRef} position={[0, 0.08, 0]} scale={[0.42, 0.42, 1]}>
           <spriteMaterial
             map={glow ?? undefined}
-            color="#FF4D2E"
+            color={emgHex}
             transparent
             opacity={0.5}
             depthWrite={false}
-            blending={THREE.AdditiveBlending}
+            blending={blend}
             toneMapped={false}
             fog={false}
           />
@@ -660,6 +699,8 @@ export default function CityScene({
   stageRef?: React.MutableRefObject<number>;
   activeStage?: number;
 }) {
+  const { theme } = useTheme();
+  const isLight = theme === "light";
   const glow = useMemo(makeGlowTexture, []);
   const cars = useMemo(() => makeCars(150), []);
 
@@ -671,6 +712,8 @@ export default function CityScene({
     [glow],
   );
 
+  const bgHex = isLight ? "#F6F5F0" : "#0A0C0F";
+
   return (
     <Canvas
       orthographic
@@ -679,19 +722,19 @@ export default function CityScene({
       gl={{ antialias: true, alpha: false, powerPreference: "high-performance" }}
       camera={{ position: [16, 16, 16], zoom: 84, near: -200, far: 600 }}
     >
-      <color attach="background" args={["#0A0C0F"]} />
-      <fog attach="fog" args={["#0A0C0F", 34, 58]} />
-      <ambientLight intensity={1.35} color="#ccd7e2" />
-      <hemisphereLight args={["#55677a", "#080A0D", 0.55]} />
-      <directionalLight position={[10, 16, 8]} intensity={1.9} color="#eef4fa" />
-      <directionalLight position={[-12, 8, -10]} intensity={0.65} color="#8497ac" />
+      <color attach="background" args={[bgHex]} />
+      <fog attach="fog" args={[bgHex, 34, 58]} />
+      <ambientLight intensity={isLight ? 1.55 : 1.35} color={isLight ? "#ffffff" : "#ccd7e2"} />
+      <hemisphereLight args={isLight ? ["#ffffff", "#d5d0c5", 0.6] : ["#55677a", "#080A0D", 0.55]} />
+      <directionalLight position={[10, 16, 8]} intensity={isLight ? 1.65 : 1.9} color={isLight ? "#ffffff" : "#eef4fa"} />
+      <directionalLight position={[-12, 8, -10]} intensity={0.65} color={isLight ? "#dce2ea" : "#8497ac"} />
 
       <Rig stageRef={stageRef} />
-      <City glow={glow} />
+      <City glow={glow} isLight={isLight} />
       <Traffic cars={cars} />
-      <Signals glow={glow} />
-      <Ambulance glow={glow} />
-      {stageRef ? <StageVisuals stageRef={stageRef} active={activeStage} glow={glow} /> : null}
+      <Signals glow={glow} isLight={isLight} />
+      <Ambulance glow={glow} isLight={isLight} />
+      {stageRef ? <StageVisuals stageRef={stageRef} active={activeStage} glow={glow} isLight={isLight} /> : null}
     </Canvas>
   );
 }

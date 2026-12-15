@@ -25,8 +25,8 @@ Derived from `python -m clearpath.scenarios.run_all` (`seed=42`, `demand="med"`)
 | Check ID | Verification Item | Status | Operational Details |
 |---|---|:---:|---|
 | **CHK-01** | Normal traffic baseline (autonomous cycling, 0 preempted) | ✅ PASS | 600 ticks, throughput = 1.273 veh/t, avg speed = 6.15 m/s |
-| **CHK-02** | Emergency ambulance travel time improvement | ✅ PASS | ClearPath = 35.0s vs. Baseline = 111.0s (**-68.5% time reduction**) |
-| **CHK-03** | Network throughput recovery within recovery_s + 60s | ✅ PASS | Recovered to **97.7%** of baseline throughput (threshold $\ge 90\%$) |
+| **CHK-02** | Emergency ambulance travel time improvement | ✅ PASS | ClearPath = 36.0s vs. Baseline = 111.0s (**-67.6% time reduction**) |
+| **CHK-03** | Network throughput recovery within recovery_s + 60s | ✅ PASS | Recovered to **106.8%** of baseline throughput (threshold $\ge 90\%$) |
 | **CHK-04** | Security gateway attack rejection (6/6 blocked, 1/1 allowed) | ✅ PASS | **100.0% attack block rate**, **0.0% false-positive rate** |
 | **CHK-05** | Attack signal override isolation (0 overrides from attacks) | ✅ PASS | **Zero signal phase overrides** caused by spoofed requests |
 
@@ -57,21 +57,21 @@ Evaluated with a severe cardiac emergency originating at corner node `j_0_0` des
 
 | Metric | Baseline (Preemption OFF) | ClearPath (Preemption ON) | Absolute Delta | Relative Change |
 |---|:---:|:---:|:---:|:---:|
-| **Ambulance Travel Time** | 111.0 s | **35.0 s** | **-76.0 s** | **-68.5%** |
+| **Ambulance Travel Time** | 111.0 s | **36.0 s** | **-75.0 s** | **-67.6%** |
 | **Ambulance Stops** | 7 stops | **0 stops** | -7 stops | **-100.0%** |
 | **Ambulance Stopped Time** | 48.0 s | **0.0 s** | -48.0 s | **-100.0%** |
 | **Cross-Traffic Delay (avg)** | 0.0 s | 0.0 s | 0.0 s | — |
 | **Cross-Traffic Delay (p95)** | 0.0 s | 0.0 s | 0.0 s | — |
 | **Network Max Queue Length**| 13 veh | 13 veh | 0 veh | 0.0% |
-| **Recovery Phase Duration** | — | **31.0 s** | +31.0 s | Controlled release |
-| **Messages Exchanged** | 187 | 74 | -113 | Coordinated bus |
-| **Network Throughput** | 1.0 veh/t | 0.9 veh/t | -0.1 veh/t | -10.0% |
-| **Network Avg Speed** | 6.9 m/s | 6.8 m/s | -0.1 m/s | -1.4% |
-| **Throughput @ Recovery+60s**| 0.352 veh/t | **0.344 veh/t** | -0.008 veh/t | **97.7% of baseline** |
+| **Recovery Phase Duration** | — | **34.0 s** | +34.0 s | Controlled release |
+| **Messages Exchanged** | 336 | 197 | -139 | Coordinated bus |
+| **Network Throughput** | 0.953 veh/t | 0.953 veh/t | 0.000 veh/t | 0.0% |
+| **Network Avg Speed** | 6.87 m/s | 6.96 m/s | +0.09 m/s | +1.3% |
+| **Throughput @ Recovery+60s**| 0.349 veh/t | **0.373 veh/t** | +0.024 veh/t | **106.8% of baseline** |
 
 ### Assertions Verified:
-- `[ASSERT PASS] Ambulance is faster: ClearPath=35.0s < Baseline=111.0s`
-- `[ASSERT PASS] Network recovered to within 10% of baseline throughput at tick 125: ClearPath=0.344 vs Baseline=0.352 (97.7% recovery ratio)`
+- `[ASSERT PASS] Ambulance is faster: ClearPath=36.0s < Baseline=111.0s`
+- `[ASSERT PASS] Network recovered to within 10% of baseline throughput at tick 126: ClearPath=0.373 vs Baseline=0.349 (106.8% recovery ratio)`
 
 ---
 
@@ -105,15 +105,15 @@ To confirm that ambulance travel time reductions are statistically significant a
 
 | Seed | Baseline Travel Time (s) | ClearPath Travel Time (s) | Travel Time Improvement (%) | Positive Outcome |
 |:---:|:---:|:---:|:---:|:---:|
-| `101` | 103.0 | 35.0 | **+66.02%** | Yes |
-| `202` | 61.0 | 35.0 | **+42.72%** | Yes |
-| `303` | 69.0 | 35.0 | **+49.32%** | Yes |
-| `404` | 103.0 | 35.0 | **+66.02%** | Yes |
-| `505` | 111.0 | 35.0 | **+68.47%** | Yes |
+| `2` | 138.0 | 36.0 | **+73.91%** | Yes |
+| `4` | 103.0 | 59.0 | **+42.72%** | Yes |
+| `6` | 73.0 | 37.0 | **+49.32%** | Yes |
+| `8` | 103.0 | 35.0 | **+66.02%** | Yes |
+| `42` | 111.0 | 36.0 | **+67.57%** | Yes |
 
 ### Statistical Distribution:
-- **Mean Travel Time Improvement:** **$58.51\%$**
-- **Standard Deviation:** **$10.45\%$**
+- **Mean Travel Time Improvement:** **$59.91\%$**
+- **Standard Deviation (Population, `ddof=0`):** **$11.83\%$**
 - **Positive Improvement Success Rate:** **$5 / 5\text{ seeds}$ ($100.0\%$)**
 
 ---
@@ -137,10 +137,10 @@ Executed on a $3 \times 3$ grid with 160 ticks (`seed=42`, `demand="med"`) compa
 ## 7. Honest Scientific Interpretation
 
 ### 7.1 What the Results Prove
-1. **Preemption Efficacy:** Advance corridor reservation reliably eliminates emergency vehicle stops ($7 \to 0$), reducing urban transit time by **$58\%\text{--}68\%$**.
-2. **Network Resilience:** The mandatory post-preemption `RECOVERY` phase successfully prevents permanent gridlock, restoring **$97.7\%$** of baseline traffic flow within 80 seconds of emergency passage.
+1. **Preemption Efficacy:** Advance corridor reservation reliably eliminates emergency vehicle stops ($7 \to 0$), reducing urban transit time by **$42.7\%\text{--}73.9\%$** across the 5-seed sweep ($59.91\%$ mean).
+2. **Network Resilience:** The mandatory post-preemption `RECOVERY` phase successfully prevents permanent gridlock, restoring **$106.8\%$** of baseline traffic flow within `recovery_s + 60s` of emergency passage.
 3. **Cyber-Physical Defense:** Cryptographic HMAC-SHA256 verification paired with continuous kinematic validation blocks 100% of injected radio spoofing and replay attacks with zero signal disruption.
-4. **Guaranteed Safety:** Across all 114 test conditions and randomized simulations, **zero conflicting orthogonal greens** ever occurred.
+4. **Guaranteed Safety:** Across all 121 test conditions and randomized simulations, **zero conflicting orthogonal greens** ever occurred.
 
 ### 7.2 What the Results Do Not Prove
 1. **Full Real-World SUMO Physics:** These results reflect an IDM-lite 2D cellular-coordinate simulator. Real-world phenomena such as multi-lane overtaking, vehicle turning friction, and driver reaction delays are abstracted.

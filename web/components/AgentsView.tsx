@@ -157,7 +157,7 @@ function SequenceDiagram({ agent }: { agent: Agent }) {
             style={{
               left: `${pct(participant.key)}%`,
               background:
-                participant.key === agent.participant ? "rgba(255,255,255,0.16)" : "var(--hairline)",
+                participant.key === agent.participant ? "var(--hairline-strong)" : "var(--hairline)",
             }}
           />
         ))}
@@ -202,7 +202,7 @@ function SequenceDiagram({ agent }: { agent: Agent }) {
                 style={{
                   left: `${left}%`,
                   width: `${width}%`,
-                  background: "rgba(255,255,255,0.16)",
+                  background: "var(--hairline-strong)",
                 }}
               />
               <span
@@ -212,8 +212,8 @@ function SequenceDiagram({ agent }: { agent: Agent }) {
                   left: forward ? `${left + width}%` : `${left}%`,
                   borderTop: "3px solid transparent",
                   borderBottom: "3px solid transparent",
-                  borderLeft: forward ? "4px solid rgba(255,255,255,0.35)" : undefined,
-                  borderRight: forward ? undefined : "4px solid rgba(255,255,255,0.35)",
+                  borderLeft: forward ? "4px solid var(--muted)" : undefined,
+                  borderRight: forward ? undefined : "4px solid var(--muted)",
                   transform: "translate(-50%, -50%)",
                 }}
               />

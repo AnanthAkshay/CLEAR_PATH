@@ -6,6 +6,7 @@
   --bg: #0a0c0f;
   --surface: #11141a;
   --hairline: rgba(255, 255, 255, 0.08);
+  --hairline-strong: rgba(255, 255, 255, 0.16);
   --text: #e8e6e1;
   --muted: #8a8f98;
   --emergency: #ff4d2e;
@@ -15,9 +16,39 @@
   --surface-raised: #0b0e12;
   --surface-code: #0d1015;
   --surface-well: #141821;
+  --btn-primary-ink: #0a0c0f;
+  --hover-tint: rgba(255, 255, 255, 0.03);
+  --grid-line: rgba(255, 255, 255, 0.045);
+  --noise-dot: rgba(255, 255, 255, 0.045);
+  --vignette: rgba(10, 12, 15, 0.72);
+  --td-border: rgba(255, 255, 255, 0.04);
   --scroll-thumb: #23272f;
   --scroll-thumb-hover: #343a45;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html[data-theme="light"] {
+  --bg: #f6f5f0;
+  --surface: #ffffff;
+  --hairline: rgba(17, 20, 26, 0.12);
+  --hairline-strong: rgba(17, 20, 26, 0.24);
+  --text: #11141a;
+  --muted: #5a6270;
+  --emergency: #d9381e;
+  --emergency-hover: #b82b15;
+  --signal: #0d8a53;
+  --text-soft: #313742;
+  --surface-raised: #fbfaf7;
+  --surface-code: #efede5;
+  --surface-well: #eae7dd;
+  --btn-primary-ink: #ffffff;
+  --hover-tint: rgba(17, 20, 26, 0.04);
+  --grid-line: rgba(17, 20, 26, 0.06);
+  --noise-dot: rgba(17, 20, 26, 0.045);
+  --vignette: rgba(246, 245, 240, 0.45);
+  --td-border: rgba(17, 20, 26, 0.07);
+  --scroll-thumb: #c8c4b8;
+  --scroll-thumb-hover: #a7a295;
 }
 
 * {
@@ -43,7 +74,7 @@ body {
 
 ::selection {
   background: var(--emergency);
-  color: #0a0c0f;
+  color: var(--btn-primary-ink);
 }
 
 :focus-visible {
@@ -104,7 +135,7 @@ body {
 }
 
 .grid-backdrop {
-  background-image: linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-image: linear-gradient(to right, var(--grid-line) 1px, transparent 1px);
   background-size: calc(100% / 12) 100%;
 }
 
@@ -114,7 +145,7 @@ body {
   inset: 0;
   pointer-events: none;
   opacity: 0.35;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.045) 0.5px, transparent 0.5px);
+  background-image: radial-gradient(var(--noise-dot) 0.5px, transparent 0.5px);
   background-size: 3px 3px;
 }
 
@@ -141,7 +172,7 @@ body {
 .btn-primary {
   background: var(--emergency);
   border-color: var(--emergency);
-  color: #0a0c0f;
+  color: var(--btn-primary-ink);
 }
 .btn-primary:hover {
   background: var(--emergency-hover);
@@ -307,7 +338,7 @@ input[type="range"]::-moz-range-thumb {
 }
 .prose-docs td {
   padding: 9px 14px 9px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid var(--td-border);
   vertical-align: top;
   color: var(--text-soft);
 }

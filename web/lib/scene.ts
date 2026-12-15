@@ -89,8 +89,13 @@ export function signalTone(phase: string): SignalTone {
   return "emergency";
 }
 
-/** Valid Three.js / SVG colors matching docs/design.md two-accent palette. */
-export function toneColor(tone: SignalTone): string {
+/** Valid Three.js / SVG colors matching dark and light two-accent palettes. */
+export function toneColor(tone: SignalTone, isLight = false): string {
+  if (isLight) {
+    if (tone === "signal") return "#0D8A53";
+    if (tone === "yellow") return "#2D9D68";
+    return "#D9381E";
+  }
   if (tone === "signal") return "#2BE38A";
   if (tone === "yellow") return "#1D7F53";
   return "#FF4D2E";

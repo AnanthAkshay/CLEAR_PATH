@@ -97,7 +97,7 @@ Markdown reader sourced from `docs/`, sticky outline, mono code blocks, Cmd+K se
 ## 8. Copy
 
 - Specific and technical. Pull from the README and docs.
-- Use real numbers: 39 s, +61.8%, 114 tests, 0 safety violations, HMAC-SHA256, constant-time verification.
+- Use real numbers: 39 s, +61.8%, 121 tests, 0 safety violations, HMAC-SHA256, constant-time verification.
 - Banned phrases: "revolutionize", "next-generation", "seamless", "cutting-edge", "unlock the power of", "10x".
 - Short sentences. Confident, quiet tone.
 

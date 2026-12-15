@@ -26,7 +26,7 @@ make test
 # Or:
 python -m pytest -q
 ```
-All 114 tests must pass. If adding new features, include unit tests in the appropriate `tests/test_*.py` file. See [docs/TESTING.md](docs/TESTING.md) for testing guidelines and property-based invariant requirements.
+All 121 tests must pass. If adding new features, include unit tests in the appropriate `tests/test_*.py` file. See [docs/TESTING.md](docs/TESTING.md) for testing guidelines and property-based invariant requirements.
 
 ### 4. Branching & Pull Request Process
 1. Create a feature branch from `main`:

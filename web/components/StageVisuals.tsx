@@ -59,8 +59,10 @@ function StageGroup({
 
 /* ---------------------------------------------------------------- security -- */
 
-function SecurityStage({ glow }: { glow: THREE.Texture | null }) {
+function SecurityStage({ glow, isLight }: { glow: THREE.Texture | null; isLight: boolean }) {
   const rings = useRef<THREE.Group>(null);
+  const sigHex = isLight ? "#0D8A53" : "#2BE38A";
+  const ringSecondary = isLight ? "#11141A" : "#E8E6E1";
 
   useFrame((state) => {
     if (!rings.current) return;
@@ -73,25 +75,25 @@ function SecurityStage({ glow }: { glow: THREE.Texture | null }) {
     <group position={[u(200), 0.15, u(CORRIDOR_ROW * BLOCK_M)]}>
       <mesh position={[0, 0.032, 0]}>
         <boxGeometry args={[0.085, 0.068, 0.04]} />
-        <meshStandardMaterial color="#1B2129" roughness={0.72} metalness={0.28} />
+        <meshStandardMaterial color={isLight ? "#2A3342" : "#1B2129"} roughness={0.72} metalness={0.28} />
       </mesh>
       <mesh position={[0, 0.074, 0]} rotation={[Math.PI / 2, 0, 0]}>
         <torusGeometry args={[0.03, 0.0065, 8, 22, Math.PI]} />
-        <meshStandardMaterial color="#DAD7D0" roughness={0.35} metalness={0.55} />
+        <meshStandardMaterial color={isLight ? "#6C7480" : "#DAD7D0"} roughness={0.35} metalness={0.55} />
       </mesh>
       <mesh position={[0, 0.032, 0.021]}>
         <circleGeometry args={[0.0075, 12]} />
-        <meshBasicMaterial color="#2BE38A" toneMapped={false} />
+        <meshBasicMaterial color={sigHex} toneMapped={false} />
       </mesh>
 
       <sprite position={[0, 0.04, 0]} scale={[0.34, 0.34, 1]}>
         <spriteMaterial
           map={glow ?? undefined}
-          color="#2BE38A"
+          color={sigHex}
           transparent
-          opacity={0.35}
+          opacity={isLight ? 0.42 : 0.35}
           depthWrite={false}
-          blending={THREE.AdditiveBlending}
+          blending={isLight ? THREE.NormalBlending : THREE.AdditiveBlending}
           toneMapped={false}
           fog={false}
         />
@@ -100,11 +102,11 @@ function SecurityStage({ glow }: { glow: THREE.Texture | null }) {
       <group ref={rings} position={[0, 0.04, 0]}>
         <mesh rotation={[-Math.PI / 2, 0, 0]}>
           <torusGeometry args={[0.068, 0.0018, 6, 40]} />
-          <meshBasicMaterial color="#2BE38A" toneMapped={false} transparent opacity={0.85} />
+          <meshBasicMaterial color={sigHex} toneMapped={false} transparent opacity={0.85} />
         </mesh>
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.022, 0]}>
           <torusGeometry args={[0.052, 0.0012, 6, 32]} />
-          <meshBasicMaterial color="#E8E6E1" toneMapped={false} transparent opacity={0.4} />
+          <meshBasicMaterial color={ringSecondary} toneMapped={false} transparent opacity={0.4} />
         </mesh>
       </group>
     </group>
@@ -169,13 +171,16 @@ function buildRoute() {
 function DispatcherStage({
   stageRef,
   glow,
+  isLight,
 }: {
   stageRef: React.MutableRefObject<number>;
   glow: THREE.Texture | null;
+  isLight: boolean;
 }) {
   const route = useMemo(buildRoute, []);
   const headRef = useRef<THREE.Sprite>(null);
   const materialRef = useRef<THREE.MeshBasicMaterial>(null);
+  const sigHex = isLight ? "#0D8A53" : "#2BE38A";
 
   useEffect(() => () => route.geometry.dispose(), [route]);
 
@@ -203,7 +208,7 @@ function DispatcherStage({
       <mesh geometry={route.geometry} frustumCulled={false}>
         <meshBasicMaterial
           ref={materialRef}
-          color="#2BE38A"
+          color={sigHex}
           transparent
           opacity={0.9}
           depthWrite={false}
@@ -219,12 +224,12 @@ function DispatcherStage({
         >
           <mesh position={[0, 0.09, 0]}>
             <boxGeometry args={[0.005, 0.18, 0.005]} />
-            <meshStandardMaterial color="#3A4351" roughness={0.9} />
+            <meshStandardMaterial color={isLight ? "#8A93A2" : "#3A4351"} roughness={0.9} />
           </mesh>
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]}>
             <circleGeometry args={[0.03, 18]} />
             <meshBasicMaterial
-              color={hospital.chosen ? "#2BE38A" : "#8A8F98"}
+              color={hospital.chosen ? sigHex : "#8A8F98"}
               transparent
               opacity={hospital.chosen ? 0.95 : 0.5}
               toneMapped={false}
@@ -233,7 +238,7 @@ function DispatcherStage({
           <mesh position={[0.014, 0.03 + hospital.score * 0.07, 0]}>
             <boxGeometry args={[0.006, hospital.score * 0.14, 0.006]} />
             <meshBasicMaterial
-              color={hospital.chosen ? "#2BE38A" : "#6F7681"}
+              color={hospital.chosen ? sigHex : "#6F7681"}
               transparent
               opacity={hospital.chosen ? 0.9 : 0.55}
               toneMapped={false}
@@ -245,11 +250,11 @@ function DispatcherStage({
       <sprite ref={headRef} scale={[0.16, 0.16, 1]} visible={false}>
         <spriteMaterial
           map={glow ?? undefined}
-          color="#2BE38A"
+          color={sigHex}
           transparent
-          opacity={0.6}
+          opacity={0.65}
           depthWrite={false}
-          blending={THREE.AdditiveBlending}
+          blending={isLight ? THREE.NormalBlending : THREE.AdditiveBlending}
           toneMapped={false}
           fog={false}
         />
@@ -272,18 +277,21 @@ const PACKETS: Packet[] = Array.from({ length: GRID - 1 }).flatMap((_, index) =>
   { from: index + 1, to: index, phase: 0.46, ack: true },
 ]);
 
-function JunctionStage() {
+function JunctionStage({ isLight }: { isLight: boolean }) {
   const ref = useRef<THREE.Points>(null);
 
   const buffers = useMemo(() => {
     const position = new Float32Array(PACKETS.length * 3);
-    const color = new Float32Array(PACKETS.length * 3);
+    const color = new Float32Array(PACKETS.length * 4);
     return { position, color };
   }, []);
 
   const palette = useMemo(
-    () => ({ request: new THREE.Color("#E8E6E1"), ack: new THREE.Color("#2BE38A") }),
-    [],
+    () => ({
+      request: new THREE.Color(isLight ? "#11141A" : "#E8E6E1"),
+      ack: new THREE.Color(isLight ? "#0D8A53" : "#2BE38A"),
+    }),
+    [isLight],
   );
 
   useFrame((state) => {
@@ -303,9 +311,17 @@ function JunctionStage() {
 
       const color = packet.ack ? palette.ack : palette.request;
       const fade = Math.sin(Math.PI * travel) * 0.85 + 0.15;
-      buffers.color[index * 3] = color.r * fade;
-      buffers.color[index * 3 + 1] = color.g * fade;
-      buffers.color[index * 3 + 2] = color.b * fade;
+      if (isLight) {
+        buffers.color[index * 4] = color.r;
+        buffers.color[index * 4 + 1] = color.g;
+        buffers.color[index * 4 + 2] = color.b;
+        buffers.color[index * 4 + 3] = fade;
+      } else {
+        buffers.color[index * 4] = color.r * fade;
+        buffers.color[index * 4 + 1] = color.g * fade;
+        buffers.color[index * 4 + 2] = color.b * fade;
+        buffers.color[index * 4 + 3] = 1;
+      }
     });
 
     const geometry = points.geometry;
@@ -317,7 +333,7 @@ function JunctionStage() {
     <points ref={ref} frustumCulled={false}>
       <bufferGeometry>
         <bufferAttribute attach="attributes-position" args={[buffers.position, 3]} />
-        <bufferAttribute attach="attributes-color" args={[buffers.color, 3]} />
+        <bufferAttribute attach="attributes-color" args={[buffers.color, 4]} />
       </bufferGeometry>
       <pointsMaterial
         size={9}
@@ -325,7 +341,7 @@ function JunctionStage() {
         vertexColors
         transparent
         depthWrite={false}
-        blending={THREE.AdditiveBlending}
+        blending={isLight ? THREE.NormalBlending : THREE.AdditiveBlending}
         toneMapped={false}
         fog={false}
       />
@@ -409,21 +425,23 @@ export function StageVisuals({
   stageRef,
   active,
   glow,
+  isLight = false,
 }: {
   stageRef: React.MutableRefObject<number>;
   active: number;
   glow: THREE.Texture | null;
+  isLight?: boolean;
 }) {
   return (
     <>
       <StageGroup active={active === 0}>
-        <SecurityStage glow={glow} />
+        <SecurityStage glow={glow} isLight={isLight} />
       </StageGroup>
       <StageGroup active={active === 1}>
-        <DispatcherStage stageRef={stageRef} glow={glow} />
+        <DispatcherStage stageRef={stageRef} glow={glow} isLight={isLight} />
       </StageGroup>
       <StageGroup active={active === 2}>
-        <JunctionStage />
+        <JunctionStage isLight={isLight} />
       </StageGroup>
       <StageGroup active={active === 3}>
         <VmsBoard active={active === 3} />

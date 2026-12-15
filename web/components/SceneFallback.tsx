@@ -1,3 +1,5 @@
+"use client";
+
 import {
   BLOCK_M,
   GRID_COLS,
@@ -9,6 +11,7 @@ import {
   type Hospital,
   type Point,
 } from "@/lib/scene";
+import { useTheme } from "./ThemeProvider";
 
 const HERO_PATH = ["j_0_0", "j_0_1", "j_0_2", "j_1_2", "j_2_2"];
 
@@ -26,6 +29,14 @@ export function SceneFallback({
   className?: string;
   hospital?: Hospital | null;
 }) {
+  const { theme } = useTheme();
+  const isLight = theme === "light";
+  const fadeBg = isLight ? "#F6F5F0" : "#0A0C0F";
+  const lineStroke = isLight ? "rgba(17,20,26,0.14)" : "rgba(255,255,255,0.09)";
+  const blockFill = isLight ? "#E2DFD7" : "#141821";
+  const sigHex = isLight ? "#0D8A53" : "#2BE38A";
+  const emgHex = isLight ? "#D9381E" : "#FF4D2E";
+
   const planned = Boolean(ambulancePath && ambulancePath.length > 1);
   const span = (GRID_COLS - 1) * BLOCK_M;
   const path = (ambulancePath && ambulancePath.length > 1
@@ -53,8 +64,8 @@ export function SceneFallback({
       <svg viewBox="0 0 600 410" className="h-full w-full" role="img" aria-label="Isometric 6 by 6 signal grid with an emergency corridor">
         <defs>
           <linearGradient id="fallback-fade" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#0A0C0F" stopOpacity="0" />
-            <stop offset="100%" stopColor="#0A0C0F" stopOpacity="0.85" />
+            <stop offset="0%" stopColor={fadeBg} stopOpacity="0" />
+            <stop offset="100%" stopColor={fadeBg} stopOpacity="0.85" />
           </linearGradient>
         </defs>
         <g transform="translate(0 20) skewX(-16) scale(1 0.82)">
@@ -65,7 +76,7 @@ export function SceneFallback({
               x2={560}
               y1={20 + (r / (GRID_ROWS - 1)) * 320}
               y2={20 + (r / (GRID_ROWS - 1)) * 320}
-              stroke="rgba(255,255,255,0.09)"
+              stroke={lineStroke}
             />
           ))}
           {Array.from({ length: GRID_COLS }).map((_, c) => (
@@ -75,7 +86,7 @@ export function SceneFallback({
               y2={340}
               x1={40 + (c / (GRID_COLS - 1)) * 520}
               x2={40 + (c / (GRID_COLS - 1)) * 520}
-              stroke="rgba(255,255,255,0.09)"
+              stroke={lineStroke}
             />
           ))}
           {Array.from({ length: GRID_ROWS }).map((_, r) =>
@@ -86,7 +97,7 @@ export function SceneFallback({
                 y={20 + (r / (GRID_ROWS - 1)) * 320 + 12}
                 width="50"
                 height="36"
-                fill="#141821"
+                fill={blockFill}
               />
             )),
           )}
@@ -100,30 +111,30 @@ export function SceneFallback({
                 y={16 + (point.y / span) * 320}
                 width="7"
                 height="7"
-                fill={toneColor(signalTone(phase))}
+                fill={toneColor(signalTone(phase), isLight)}
               />
             );
           })}
           <polyline
             points={path.map((point) => `${point.x},${point.y}`).join(" ")}
             fill="none"
-            stroke={planned ? "#2BE38A" : "#FF4D2E"}
+            stroke={planned ? sigHex : emgHex}
             strokeOpacity={planned ? "0.5" : "0.35"}
             strokeWidth={planned ? "3" : "2"}
           />
           {planned
             ? path.map((point) => (
-                <circle key={`n-${point.x}-${point.y}`} cx={point.x} cy={point.y} r="2.6" fill="#2BE38A" fillOpacity="0.7" />
+                <circle key={`n-${point.x}-${point.y}`} cx={point.x} cy={point.y} r="2.6" fill={sigHex} fillOpacity="0.7" />
               ))
             : null}
         </g>
         {facilityScreen ? (
           <g>
-            <circle cx={facilityScreen.x} cy={facilityScreen.y} r="10" fill="none" stroke="#2BE38A" strokeOpacity="0.9" strokeWidth="1.5" />
-            <circle cx={facilityScreen.x} cy={facilityScreen.y} r="4.5" fill="#2BE38A" fillOpacity="0.22" />
+            <circle cx={facilityScreen.x} cy={facilityScreen.y} r="10" fill="none" stroke={sigHex} strokeOpacity="0.9" strokeWidth="1.5" />
+            <circle cx={facilityScreen.x} cy={facilityScreen.y} r="4.5" fill={sigHex} fillOpacity="0.22" />
             <path
               d={`M${facilityScreen.x - 5} ${facilityScreen.y} h10 M${facilityScreen.x} ${facilityScreen.y - 5} v10`}
-              stroke="#2BE38A"
+              stroke={sigHex}
               strokeWidth="1.4"
             />
           </g>
@@ -132,7 +143,7 @@ export function SceneFallback({
           cx={from.x + (to.x - from.x) * local}
           cy={from.y + (to.y - from.y) * local - 14}
           r="5"
-          fill="#FF4D2E"
+          fill={emgHex}
         />
         <rect width="600" height="410" fill="url(#fallback-fade)" />
       </svg>
