@@ -1,5 +1,35 @@
 # ClearPath-lite Reinforcement Learning Junction Policy
 
+## Current observation schemas
+
+Schema 2 is the default for new training. The original sections below document the historical schema 1 experiment and checkpoint. Schema 1 inputs are raw queue counts, distances and times, with three binary phase indicators. The historical environment used local space classes and did not implement the full Gymnasium API.
+
+**Schema 1 · 11 floats.** Incoming queues N/S/E/W, maximum stopped-vehicle wait in seconds, ambulance distance in metres, ambulance ETA in seconds, NS flag, EW flag, clearance flag, and phase elapsed seconds. Both ambulance values were zero in the absence of a usable estimate. Yellow raised the matching axis flag as well as clearance. The bundled checkpoint still receives these inputs.
+
+**Schema 2 · 36 float32 values in [0, 1].** Each junction uses the current snapshot, local geometry and any announced route for an approaching ambulance. Slots use zero-based indexing.
+
+| Slots | Feature and encoding |
+|---|---|
+| 0–2 | Local phase flags for NS green, EW green and clearance. Yellow and all-red use clearance only. Missing or unknown phase is all zeros. |
+| 3 | Time since the current signal phase began, divided by the configured maximum preemption hold and clipped. A snapshot without a timer uses zero. |
+| 4–6 | Approaching ambulance present, distance divided by four configured block lengths, and ETA divided by the configured approach window. Distance and ETA are clipped. All three values are zero when no approach estimate is available. Presence remains one for a measured zero distance or ETA. |
+| 7 | Maximum estimated discharge time across incoming approaches, divided by the configured maximum hold and clipped. Each approach uses two seconds per queued vehicle divided by its lane count. This is a queue service-time proxy under green. |
+| 8–35 | Four seven-slot blocks for N, S, E, W, in that order. Each block contains incoming occupancy, outgoing occupancy, downstream storage capacity, the neighbour's three phase flags, and the neighbour's normalized aggregate queue. |
+
+Occupancy is the inferred vehicle count divided by the link's estimated storage in vehicles. Storage is link metres × lane count ÷ (vehicle length + nominal gap), with a minimum of one for an existing link. Downstream storage uses `capacity / (capacity + 32)` so it stays distinct from dynamic occupancy. The neighbour aggregate queue is its incoming stopped-vehicle count divided by the sum of its incoming storage capacities. Saturation clips occupancy and queues at one. A boundary direction has an all-zero block. An existing empty approach has positive downstream capacity and zero occupancy. Missing neighbour updates use the unknown phase encoding.
+
+The encoder replaces the raw local queue counts and maximum wait with occupancy and a clearance-time proxy. It retains distance and ETA because equal distances can have different approach speeds. ETA uses current speed with the simulator minimum speed floor. Training uses the ambulance's already assigned route. Live inference uses the announced route when available, and can identify immediate approaches from the vehicle's current edge. It prefers the locally reserved ambulance and otherwise chooses the closest ETA. No future realized motion or rewards enter the vector. Decisions use per-junction observations and masks, with shared weights. The training environment has no triage input and the current ETA message carries no explicit severity, so schema 2 does not add a guessed priority value.
+
+The conceptual reference is SUMO-RL's phase encoding and lane occupancy normalized by capacity. CLEAR_PATH retains its emergency context and existing simulator. [SUMO-RL observation source](https://github.com/LucasAlegre/sumo-rl/blob/86f0fc41401eeca724b2e8878f5020dc6d70c9b4/sumo_rl/environment/observations.py)
+
+### Checkpoints and CPU training
+
+The NumPy Q-network now accepts 36 inputs for schema 2, with the existing 64- and 32-unit hidden layers and four action outputs. The four action IDs are unchanged. New training defaults to the Phase 03 multi-objective reward described below, with a legacy reward mode for comparisons. New NPZ files include `observation_schema` and the loader validates the schema and tensor shapes. Metadata-free checkpoints require an explicit schema 1 load. A missing or incompatible checkpoint raises an error when requested. With the default RL mode, a present schema 2 model is used, otherwise the bundled schema 1 checkpoint is selected with its matching encoder.
+
+Run `python -m clearpath.rl.train --episodes 2` for a small CPU run. By default the trainer writes to `clearpath/rl/models/schema_v2/rewards/<mode>/`. Use `--output-dir experiments/dqn-training` to keep experimental outputs out of application source. The bundled legacy weights, CSV and plot remain at their original paths. For an isolated short test use `train_policy(episodes=2, max_ticks=35, seed=42, output_dir=...)`. Use the [upgrade log](UPGRADE_LOG.md) for the actual smoke-test results.
+
+## Historical schema 1 documentation
+
 ClearPath-lite features an optional reinforcement learning (RL) signal control policy that operates alongside the deterministic rule-based green-wave heuristics. Implemented in pure NumPy without heavy external dependencies, it trains a shared deep Q-network to optimize multi-junction signal phases under safety state masking.
 
 ## Table of Contents
@@ -176,3 +206,29 @@ Safety Violations                | 0               | 0               | 0
 - For junction signal controller state machines, see [JUNCTION_PROTOCOL.md](JUNCTION_PROTOCOL.md).
 - For dashboard controls, see [DASHBOARD_GUIDE.md](DASHBOARD_GUIDE.md).
 
+
+## Phase 03 reward formulation
+
+At junction `j` on tick `t`, the multi-objective reward is the sum of seven weighted contributions:
+
+```text
+R(j,t) = -2 D + 1 C - W/12 - 0.5 B - 0.10 S - 2 F/12 + 2 A
+```
+
+| Term | Definition |
+|---|---|
+| D | Incremental ambulance time loss in seconds, `dt × (1 − clip(speed / ambulance_max_mps, 0, 1))`. Charge only the junction at the end of the ambulance's edge at the start of movement. Stopped ticks cost the full duration. This is a free-flow speed-deficit proxy that also includes acceleration and downstream blocking. |
+| C | One credit when the simulator records an actual ambulance crossing, including the destination crossing. Each junction can receive this credit once per episode. |
+| W | Increment of civilian stopped vehicle-seconds on incoming approaches up to 30 consecutive seconds per vehicle. No credit arises when vehicles depart or are dropped. |
+| B | Tick duration × worst outgoing link pressure. Pressure is 1 when an attempted intersection transfer fails for lack of downstream space. Otherwise it is the normalized occupancy above 80% of nominal jam density, clipped to [0, 1]. |
+| S | One for a policy-commanded start of clearance when hold was legal. Automatic cycling, forced changes at the hold limit and same-axis green extensions incur no switching charge. |
+| F | Civilian stopped vehicle-seconds beyond the 30-second continuous-wait threshold. These seconds are excluded from W. The counter resets after movement or departure. |
+| A | One when the actual ambulance destination is reached, credited once to the destination junction. It marks trip completion, while C credits individual crossings along the route. |
+
+The coefficients and thresholds are in `clearpath/rl/rewards.py:RewardConfig`. The legacy mode preserves the previous weighted formula of −5 × near-ambulance slowdown − 0.05 × queue count + 20 × one-time green-approach proxy − 10 × rejected action. The legacy bonus can trigger before crossing. Both modes use schema 2 observations and the same controller and training horizon in the comparison. Fixed-length episodes include the post-arrival period and leave unfinished ambulances visible at the horizon.
+
+Masking and simulator clearance are enforced before any reward is computed. The minimum green applies before policy-commanded cross-axis transitions. Yellow and all-red remain controller states. The revised reward has no learned safety penalty. Rejected requests are counted in step info and the training CSV independently of reward. The main difference from SUMO-RL's aggregate wait-difference approach is the use of incremental stopped seconds without a departure credit. [SUMO-RL waiting-time reward source](https://github.com/LucasAlegre/sumo-rl/blob/86f0fc41401eeca724b2e8878f5020dc6d70c9b4/sumo_rl/environment/traffic_signal.py)
+
+`step()` exposes signed weighted values in `info["reward_components"]`, by junction. Training CSV fields named `reward_*` report the mean across junction-ticks for each episode. The JSON config records coefficients, hyperparameters and the independently generated episode seed sequence. Default training outputs now go under `clearpath/rl/models/schema_v2/rewards/<mode>/`. Choose a fresh directory with `--output-dir` for another run. Existing artifact files are protected against overwrite. A new model can be evaluated explicitly with `python -m clearpath.rl.train --eval-only --checkpoint <checkpoint>`.
+
+Run the paired CPU experiment with `python -m clearpath.rl.compare_rewards <new-output-directory>`. See [Upgrade log](UPGRADE_LOG.md) for observed results and interpretation.

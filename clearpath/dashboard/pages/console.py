@@ -9,6 +9,7 @@ Uses st.fragment for performant, localized updates without full-page re-renders.
 
 from __future__ import annotations
 
+import os
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -32,12 +33,7 @@ from clearpath.dashboard.components import (
     show_reset_confirmation,
 )
 
-SCENARIOS = {
-    "Valid emergency": {"inject_emergency": True, "inject_fake": False},
-    "Normal traffic": {"inject_emergency": False, "inject_fake": False},
-    "Spoofed request": {"inject_emergency": False, "inject_fake": True},
-    "Mixed traffic": {"inject_emergency": True, "inject_fake": True},
-}
+from clearpath.scenarios.traffic import POLICIES, SCENARIOS
 
 INCIDENT_TYPES = ["cardiac", "trauma", "stroke", "general"]
 DEMAND_LEVELS = ["low", "med", "high"]
@@ -206,9 +202,9 @@ def _init_console_state() -> None:
             st.session_state[k] = v
 
 
-def _get_engine(seed: int, demand: str, policy: str, preemption: bool) -> ClearPathEngine:
+def _get_engine(seed: int, demand: str, policy: str, preemption: bool, scenario=None) -> ClearPathEngine:
     if st.session_state.engine is None:
-        cfg = load_config(seed=seed, window_s=25, queue_flush_threshold=12, alpha=0.7, max_ticks=900)
+        cfg = load_config(seed=seed, scenario=scenario, max_ticks=900)
         st.session_state.engine = ClearPathEngine(
             cfg,
             preemption_enabled=preemption,
@@ -298,15 +294,11 @@ def render_console_page() -> None:
 
         st.markdown("---")
         st.markdown("### Grid Parameters")
-        scenario_name = st.selectbox("Scenario Preset", list(SCENARIOS.keys()), index=0)
+        scenario_name = st.selectbox("Scenario Preset", [None, *SCENARIOS], format_func=lambda item: item or "Manual")
         seed = st.number_input("Random Seed", min_value=0, max_value=9999, value=42, step=1)
         demand_level = st.selectbox("Traffic Demand", DEMAND_LEVELS, index=1)
-        policy_choice = st.selectbox(
-            "Junction Agent Policy",
-            ["Rule-based (Heuristics)", "RL (Trained Q-Net)"],
-            index=0,
-        )
-        junction_policy = "rl" if "RL" in policy_choice else "rule"
+        available_policies = [policy for policy in POLICIES if policy != "ppo" or os.environ.get("CLEARPATH_PPO_CHECKPOINT")]
+        junction_policy = st.selectbox("Junction Agent Policy", available_policies, index=1)
         preemption_on = st.toggle("ClearPath Preemption", value=True)
 
         st.markdown("---")
@@ -317,7 +309,7 @@ def render_console_page() -> None:
             format_func=lambda x: x.replace("_", " ").title(),
         )
         if st.button("Inject Spoofed Attack", key="btn_fire_attack"):
-            eng = _get_engine(seed, demand_level, junction_policy, preemption_on)
+            eng = _get_engine(seed, demand_level, junction_policy, preemption_on, scenario_name)
             fake_req = _build_fake_request(eng, attack_type)
             result = eng.submit_emergency_request(fake_req, "general", ground_truth_valid=False)
             st.session_state.last_verdict = result
@@ -376,7 +368,7 @@ def render_console_page() -> None:
         )
         st.session_state.show_dispatch_dialog = False
 
-    engine = _get_engine(seed, demand_level, junction_policy, preemption_on)
+    engine = _get_engine(seed, demand_level, junction_policy, preemption_on, scenario_name)
 
     # ── Tactical Control Bar ───────────────────────────────────────────────────
     ctrl1, ctrl2, ctrl3, ctrl4, ctrl5, ctrl6 = st.columns([1.2, 1, 1, 1, 1.8, 1])
@@ -438,7 +430,7 @@ def render_simulation_fragment(engine: ClearPathEngine, preemption_on: bool) -> 
 
     # ── High-Density KPI Strip ─────────────────────────────────────────────────
     amb_time = ms.get("ambulance_travel_time_s")
-    cross_delay = ms.get("cross_delay_avg_s", 0.0)
+    cross_delay = ms.get("cross_delay_observed_mean_s")
     atk_rate = ms.get("security_attack_block_rate", ms.get("security_block_rate", 1.0))
     fp_rate = ms.get("security_false_positive_rate", 0.0)
     stops = ms.get("ambulance_stops", 0)
@@ -450,7 +442,7 @@ def render_simulation_fragment(engine: ClearPathEngine, preemption_on: bool) -> 
     with k1:
         render_big_numeral("Ambulance Transit", amb_str, amb_unit, f"Tick {snap['tick']}", True)
     with k2:
-        render_big_numeral("Cross Delay", f"{cross_delay:.1f}", "s", "Side Street Queue", cross_delay <= 15.0)
+        render_big_numeral("Cross Delay", f"{cross_delay:.1f}" if cross_delay is not None else "N/A", "s", "Civilian Wait During Preemption", cross_delay is not None and cross_delay <= 15.0)
     with k3:
         render_big_numeral("Defense Rate", f"{atk_rate * 100:.0f}", "%", "Zero Leakage", True)
     with k4:

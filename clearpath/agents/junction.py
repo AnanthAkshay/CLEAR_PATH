@@ -9,11 +9,13 @@ and fail-safe are deliberately absent.
 from __future__ import annotations
 
 import math
+from time import perf_counter
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 from clearpath.agents.base import Agent
 from clearpath.bus.message_bus import MessageBus
+from clearpath.priority import priority_factors
 from clearpath.bus.messages import (
     EtaNotice, GreenWavePrepare, Message, PassedNotice, RecoveryDone,
     RecoveryStarted, ReserveAck, ReserveCorridor, ReserveNack, RevokePreemption,
@@ -106,20 +108,27 @@ class JunctionAgent(Agent):
         self.policy = policy
         self.rl_model = rl_model
         if self.policy == "rl" and self.rl_model is None:
-            try:
-                from pathlib import Path
-                from clearpath.rl.train import SharedJunctionPolicy
-                default_path = Path(__file__).resolve().parent.parent / "rl" / "models" / "junction_policy.npz"
-                if default_path.exists():
-                    self.rl_model = SharedJunctionPolicy(weights_path=default_path)
-                else:
-                    self.rl_model = SharedJunctionPolicy()
-            except Exception:
-                self.rl_model = None
+            from clearpath.rl.observations import LEGACY_SCHEMA
+            from clearpath.rl.train import CONTEXT_MODEL_PATH, LEGACY_MODEL_PATH, SharedJunctionPolicy
+
+            if CONTEXT_MODEL_PATH.is_file():
+                self.rl_model = SharedJunctionPolicy.load(CONTEXT_MODEL_PATH)
+            else:
+                self.rl_model = SharedJunctionPolicy.load(LEGACY_MODEL_PATH, observation_schema=LEGACY_SCHEMA)
 
         self.state: JunctionState = JunctionState.NORMAL
         self.event_log: List[Dict[str, Any]] = []
         self._reservation: Optional[Dict[str, Any]] = None
+        self._priority_queue = {}
+        self._cancelled_at = {}
+        self._selected_at = float("-inf")
+        self._selected_as_aged = False
+        self._last_conflict = None
+        self.conflict_events = []
+        self.latest_rl_decision = None
+        self.inference_calls = 0
+        self.inference_wall_s = 0.0
+        self.policy_mask_rejections = 0
         self._hold_started: Optional[float] = None
         self._release_at: Optional[float] = None
         self._pre_clear_until: Optional[float] = None
@@ -143,6 +152,10 @@ class JunctionAgent(Agent):
 
     def on_message(self, msg: Message) -> None:
         """Route each message type to its handler."""
+        if not isinstance(msg, RevokePreemption):
+            vehicle_id = getattr(msg, "vehicle_id", None)
+            if msg.ts <= self._cancelled_at.get(vehicle_id, float("-inf")):
+                return
         self._last_message_t = float(getattr(msg, "ts", 0.0))
         if isinstance(msg, EtaNotice):
             if msg.junction_id == self.id:
@@ -184,6 +197,25 @@ class JunctionAgent(Agent):
             "long": False,
             "queue": 0,
         }
+        if self.config.emergency_priority.mode == "adaptive":
+            previous = self._priority_queue.get(msg.vehicle_id)
+            if previous is not None and msg.ts < previous["issued_at"]:
+                return
+            candidate.update(
+                issued_at=msg.ts, expires_at=msg.expires_at,
+                alternatives=max(0, msg.alternative_routes),
+                wait_s=previous["wait_s"] if previous else 0.0,
+                eligible_since=previous["eligible_since"] if previous else None,
+                retry_at=previous.get("retry_at", 0.0) if previous else 0.0,
+            )
+            if previous is self._reservation and previous is not None:
+                # Preserve hold, release and scheduled-switch state on refresh.
+                previous.update({key: value for key, value in candidate.items()
+                                 if key not in {"switch_at", "long", "queue"}
+                                 and (key != "phase" or self.state == JunctionState.NORMAL)})
+            else:
+                self._priority_queue[msg.vehicle_id] = candidate
+            return
         incumbent = self._reservation
         if incumbent is not None and incumbent["vehicle_id"] == candidate["vehicle_id"]:
             # A re-announced ETA for the vehicle already reserved replaces it.
@@ -198,6 +230,149 @@ class JunctionAgent(Agent):
         if self.state is JunctionState.REJECTED:
             self._transition(JunctionState.NORMAL, float(msg.ts), "new reservation")
         self._reservation = candidate
+
+    def _resolve_priority(self, world_view, now):
+        config = self.config.emergency_priority
+        window = max(float(self.config.window_s), 1.0)
+        eligible = []
+        for vid, reservation in list(self._priority_queue.items()):
+            if reservation["expires_at"] is not None and now >= reservation["expires_at"]:
+                self.cancel_reservation(vid, now, "request expired")
+                continue
+            vehicle = self._snapshot(world_view, vid)
+            if vehicle is None:
+                continue
+            eta = self._estimate_eta(world_view, vid, now)
+            if eta is None:
+                if vehicle.edge[1] != self.id:
+                    if vehicle.edge[0] == self.id and reservation is not self._reservation:
+                        self._priority_queue.pop(vid)
+                    continue
+                edge_length = self.network.graph.edges[vehicle.edge]["length_m"]
+                eta = now + max(0.0, edge_length - vehicle.offset_m) / max(
+                    self.config.min_speed_mps, vehicle.speed_mps,
+                )
+            reservation["eta_t"] = eta
+            if vehicle.edge[1] == self.id and vehicle.is_stopped:
+                reservation["wait_s"] += self.config.tick_seconds
+            if eta - now > window:
+                reservation["eligible_since"] = None
+                continue
+            if reservation["eligible_since"] is None:
+                reservation["eligible_since"] = now
+            eligible.append(reservation)
+
+        incumbent = self._reservation
+        if self.state == JunctionState.RECOVERY:
+            return
+        committed = incumbent is not None and self.state in (JunctionState.PRE_CLEAR, JunctionState.HOLD_GREEN)
+        contenders = [candidate for candidate in eligible if now >= candidate["retry_at"]]
+        if committed and incumbent not in contenders:
+            contenders.append(incumbent)
+        if not contenders:
+            if not committed:
+                self._reservation = None
+            self._last_conflict = None
+            return
+
+        # Arrivals outside the same service window do not block the next arrival.
+        first = min(candidate["eta_t"] for candidate in contenders)
+        contenders = sorted(
+            (candidate for candidate in contenders if candidate is incumbent or candidate["eta_t"] - first <= window),
+            key=lambda item: item["vehicle_id"],
+        )
+        remaining_paths = {
+            vid: path[max(0, path.index(self.id) - 1):] for vid, path in self._paths.items() if self.id in path
+        }
+        factors = {}
+        for candidate in contenders:
+            rivals = [other for other in contenders if other is not candidate]
+            denial = max((
+                max(0.0, other["eta_t"] - candidate["eta_t"] + self.config.min_green_for_cross_s
+                    + self._transition_s())
+                for other in rivals if other["phase"] != candidate["phase"]
+            ), default=0.0)
+            if candidate["eligible_since"] is None:
+                candidate["eligible_since"] = now
+            factors[candidate["vehicle_id"]] = priority_factors(
+                candidate, rivals, remaining_paths, now, window, denial, config,
+            )
+
+        def rank(candidate):
+            values = factors[candidate["vehicle_id"]]
+            if values["aged"]:
+                return (0, -values["waiting_s"], -values["stopped_wait_s"], candidate["eta_t"], candidate["vehicle_id"])
+            return (1, -values["score"], candidate["eta_t"], candidate["vehicle_id"])
+
+        winner = min(contenders, key=rank)
+        winning_factors = factors[winner["vehicle_id"]]
+        reason = "aged request served first" if winning_factors["aged"] else "highest score, then ETA and vehicle ID"
+        if committed:
+            winner, reason = incumbent, "committed clearance or green hold"
+        elif incumbent in contenders and winner is not incumbent:
+            old = factors[incumbent["vehicle_id"]]
+            if self._selected_as_aged or (not winning_factors["aged"] and (
+                    now - self._selected_at < config.selection_cooldown_s
+                    or winning_factors["score"] < old["score"] + config.switch_margin)):
+                winner, reason = incumbent, "selection cooldown or score margin"
+        if self._reservation is not winner:
+            self._reservation = winner
+            winner["switch_at"] = None
+            winner["long"] = False
+            self._selected_at = now
+        self._selected_as_aged = factors[winner["vehicle_id"]]["aged"]
+        if len(contenders) < 2:
+            self._last_conflict = None
+            return
+        winner_id = winner["vehicle_id"]
+        signature = (tuple(factors), winner_id)
+        if self._last_conflict == signature:
+            return
+        self._last_conflict = signature
+        impact = {}
+        for candidate in contenders:
+            vid = candidate["vehicle_id"]
+            if vid == winner_id:
+                continue
+            if candidate["phase"] != winner["phase"]:
+                movement = "mutually_exclusive"
+                delay = max(0.0, winner["eta_t"] - candidate["eta_t"]
+                            + self.config.min_green_for_cross_s + self._transition_s())
+            elif candidate["exit_edge"] and candidate["exit_edge"] == winner["exit_edge"]:
+                movement, delay = "shared_exit_headway", 0.0
+            else:
+                movement, delay = "compatible_signal_phase", 0.0
+            impact[vid] = {"movement": movement, "estimated_delay_s": delay}
+        self.conflict_events.append({
+            "type": "emergency_conflict", "tick": now, "junction_id": self.id,
+            "competing_emergencies": list(factors), "priority_factors": factors,
+            "priority_scores": {vid: data["score"] for vid, data in factors.items()},
+            "selected_emergency": winner_id, "reason": reason, "estimated_impact": impact,
+            "rerouting": [],
+        })
+
+    def cancel_reservation(self, vehicle_id, now, reason):
+        """Withdraw a lease locally even if a bus cancellation is dropped."""
+        self._cancelled_at[vehicle_id] = max(now, self._cancelled_at.get(vehicle_id, now))
+        self._priority_queue.pop(vehicle_id, None)
+        self._paths.pop(vehicle_id, None)
+        self._etas.pop(vehicle_id, None)
+        self._tentative.pop(vehicle_id, None)
+        self._upstream.pop(vehicle_id, None)
+        if self._pending_downstream is not None and self._pending_downstream[0] == vehicle_id:
+            self._pending_downstream = None
+        if self._reservation and self._reservation["vehicle_id"] == vehicle_id:
+            if self.state in (JunctionState.PRE_CLEAR, JunctionState.HOLD_GREEN):
+                if reason == "completed":
+                    # Destination departures are invisible in the next snapshot.
+                    # Schedule the ordinary minimum-green/recovery handoff explicitly.
+                    if self._release_at is None:
+                        self._release_at = now
+                    return
+                self.actuators.clear_signal_override(self.id)
+                self._hold_started = self._release_at = self._pre_clear_until = None
+                self._transition(JunctionState.NORMAL, now, reason)
+            self._reservation = None
 
     def _overlaps(self, a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         """True when two arrivals compete for the same preemption window."""
@@ -239,7 +414,13 @@ class JunctionAgent(Agent):
         path = list(msg.path_nodes)
         self._paths[msg.vehicle_id] = path
         self._etas[msg.vehicle_id] = dict(msg.eta_by_junction)
-        if len(path) < 3 or path[1] != self.id:
+        if self.config.emergency_priority.mode == "adaptive" and self.id not in path:
+            candidate = self._priority_queue.get(msg.vehicle_id)
+            if candidate is not self._reservation or self.state == JunctionState.NORMAL:
+                self._priority_queue.pop(msg.vehicle_id, None)
+                if candidate is self._reservation:
+                    self._reservation = None
+        if not self.config.green_wave_coordination or len(path) < 3 or path[1] != self.id:
             return
         if self._pending_downstream is not None or self._tentative.get(msg.vehicle_id):
             return
@@ -309,10 +490,18 @@ class JunctionAgent(Agent):
     # Tick
     # ------------------------------------------------------------------
 
+    @property
+    def has_emergency_control(self) -> bool:
+        return self._reservation is not None or self.state in (
+            JunctionState.PRE_CLEAR, JunctionState.HOLD_GREEN, JunctionState.RECOVERY,
+        )
+
     def step(self, world_view: Any, t: int) -> None:
         """Refresh the ETA, police the negotiation, then plan, hold and release."""
         now = float(t)
         self._observe(world_view, now)
+        if self.policy != "rl" and self.config.emergency_priority.mode == "adaptive":
+            self._resolve_priority(world_view, now)
         self._refresh_and_prepare(world_view, now)
         self._check_negotiation_timeout(now)
         if self._fail_safe_due(now):
@@ -345,7 +534,7 @@ class JunctionAgent(Agent):
             if reservation["switch_at"] is not None and not reservation["long"]:
                 reservation["switch_at"] = eta - _HOLD_LEAD_S
         downstream = self._next_node(reservation["exit_edge"])
-        if downstream is None:
+        if downstream is None or not self.config.green_wave_coordination:
             return
         self.bus.publish(
             GreenWavePrepare(
@@ -431,7 +620,7 @@ class JunctionAgent(Agent):
             return
         if now < reservation["switch_at"]:
             return
-        if not self._emergency(now, reservation["eta_t"]):
+        if self.config.emergency_priority.mode == "adaptive" or not self._emergency(now, reservation["eta_t"]):
             if now < self._min_green_end(reservation["phase"]):
                 return
         self._request_green(now, reservation)
@@ -470,6 +659,8 @@ class JunctionAgent(Agent):
                 self._transition(JunctionState.HOLD_GREEN, now, "cross street cleared")
             return
         if self._release_at is not None and now >= self._release_at:
+            if self.config.emergency_priority.mode == "adaptive" and now < self._phase_since + self.config.min_green_for_cross_s:
+                return
             self._enter_recovery(now, "cleared after pass")
 
     def _enter_recovery(self, now: float, reason: str) -> None:
@@ -489,6 +680,8 @@ class JunctionAgent(Agent):
         self.actuators.set_signal_override(
             self.id, self._starved_phase or "NS", reason="recovery"
         )
+        if reservation is not None:
+            self._priority_queue.pop(reservation["vehicle_id"], None)
         self._reservation = None
         self._hold_started = None
         self._release_at = None
@@ -521,10 +714,15 @@ class JunctionAgent(Agent):
 
     def _on_revoke(self, msg: RevokePreemption) -> None:
         """Abandon the hold for a revoked vehicle and recover the cross street."""
+        if self.config.emergency_priority.mode == "adaptive":
+            self.cancel_reservation(msg.vehicle_id, float(msg.ts), msg.reason)
+            return
+        self._cancelled_at[msg.vehicle_id] = max(float(msg.ts), self._cancelled_at.get(msg.vehicle_id, float("-inf")))
         reservation = self._reservation
         if reservation is None or msg.vehicle_id != reservation["vehicle_id"]:
             return
         if self.state not in (JunctionState.PRE_CLEAR, JunctionState.HOLD_GREEN):
+            self.cancel_reservation(msg.vehicle_id, float(msg.ts), msg.reason)
             return
         self._tentative.pop(msg.vehicle_id, None)
         self._enter_recovery(float(msg.ts), "revoked")
@@ -533,6 +731,10 @@ class JunctionAgent(Agent):
         """Refuse the arrival and report the earliest time the queue can clear."""
         reservation = self._reservation
         assert reservation is not None
+        if self.config.emergency_priority.mode == "adaptive":
+            reservation["retry_at"] = now + min(5.0, self.config.window_s)
+            self._reservation = None
+            return
         earliest = now + clear_s + self._transition_s()
         self.bus.publish(
             ReserveNack(
@@ -758,26 +960,10 @@ class JunctionAgent(Agent):
             return "NS" if nodes[u]["c"] == nodes[v]["c"] else "EW"
         return None
 
-    def _step_rl(self, world_view: Any, now: float) -> None:
-        """Advance junction control using the trained RL policy and safety masking."""
-        if self.rl_model is None:
-            return
-
-        # Check if held green should be released after vehicle passed
-        if self._release_at is not None and now >= self._release_at:
-            self.actuators.clear_signal_override(self.id)
-            self._release_at = None
-            self._reservation = None
-            self._hold_started = None
-            return
-
-        # Check max hold cap
-        if self._hold_started is not None and (now - self._hold_started) >= self.config.max_preemption_hold_s:
-            self.actuators.clear_signal_override(self.id)
-            self._hold_started = None
-
-        # Build local observation vector [11]
+    def _legacy_rl_observation(self, world_view: Any, now: float):
+        """Preserve the input semantics of the bundled schema 1 checkpoint."""
         import numpy as np
+
         queues = getattr(world_view, "queues", None) or {}
         parts = self.id.split("_")
         r, c = int(parts[1]), int(parts[2])
@@ -838,29 +1024,133 @@ class JunctionAgent(Agent):
             q_north, q_south, q_east, q_west, max_wait,
             amb_dist, amb_eta, phase_ns, phase_ew, is_clearance, elapsed
         ], dtype=np.float32)
+        return obs, amb_eta, amb_axis
+
+    def _step_rl(self, world_view: Any, now: float) -> None:
+        """Advance junction control using the trained RL policy and safety masking."""
+        if self.rl_model is None:
+            return
+
+        # Check if held green should be released after vehicle passed
+        if self._release_at is not None and now >= self._release_at:
+            self.actuators.clear_signal_override(self.id)
+            self._release_at = None
+            self._reservation = None
+            self._hold_started = None
+            self.latest_rl_decision = {
+                "tick": now, "kind": "safety", "selected_action": None,
+                "explanation": "Released the override after the ambulance passed.",
+            }
+            return
+
+        # Check max hold cap
+        if self._hold_started is not None and (now - self._hold_started) >= self.config.max_preemption_hold_s:
+            self.actuators.clear_signal_override(self.id)
+            self._hold_started = None
+
+        import numpy as np
+
+        from clearpath.rl.observations import LEGACY_SCHEMA, OBSERVATION_SCHEMA, ambulance_approach, encode_observation
+
+        schema = getattr(self.rl_model, "observation_schema", LEGACY_SCHEMA)
+        if schema == OBSERVATION_SCHEMA:
+            approach = None
+            candidates = []
+            for vehicle in world_view.vehicles:
+                if vehicle.kind != "ambulance":
+                    continue
+                path = self._paths.get(vehicle.id, ())
+                edge = vehicle.edge
+                remaining = ()
+                if edge[1] in path:
+                    remaining = path[path.index(edge[1]) + 1:]
+                estimate = ambulance_approach(
+                    self.network, self.config, self.id, edge,
+                    vehicle.offset_m, vehicle.speed_mps, remaining,
+                )
+                if estimate is not None:
+                    reserved = self._reservation and self._reservation["vehicle_id"] == vehicle.id
+                    candidates.append((not reserved, estimate.eta_s, vehicle.id, estimate))
+            if candidates:
+                approach = min(candidates)[-1]
+            obs = encode_observation(
+                self.network, self.config, self.id, world_view, approach,
+                include_neighbors=getattr(self.rl_model, "include_neighbors", True),
+            )
+            phase_ns, _, is_clearance = obs[:3]
+            elapsed = world_view.signal_elapsed_s.get(self.id, 0.0)
+            amb_eta = approach.eta_s if approach else 0.0
+            amb_axis = approach.axis if approach else None
+            distance = approach.distance_m if approach else None
+        else:
+            obs, amb_eta, amb_axis = self._legacy_rl_observation(world_view, now)
+            phase_ns, _, is_clearance, elapsed = obs[7:]
+            distance = float(obs[5]) if amb_eta > 0 else None
 
         # Safety action masking
         mask = np.zeros(4, dtype=bool)
-        if is_clearance > 0.5:
+        reasons = [None] * 4
+        if is_clearance > 0.5 or (schema == OBSERVATION_SCHEMA and not obs[:3].any()):
+            reason = "Signal clearance in progress" if is_clearance > 0.5 else "Signal phase unavailable"
+            reasons[1:] = [reason] * 3
             mask[0] = True  # Only HOLD during clearance
         else:
             max_hold = float(self.config.max_preemption_hold_s)
             min_green = float(self.config.min_green_for_cross_s)
-            has_amb = amb_eta > 0.0 and amb_eta <= float(self.config.window_s)
-            emergency = amb_eta > 0.0 and amb_eta <= 10.0
+            has_approach = amb_axis is not None if schema == OBSERVATION_SCHEMA else amb_eta > 0.0
+            has_amb = has_approach and amb_eta <= float(self.config.window_s)
 
             if elapsed < max_hold:
                 mask[0] = True   # HOLD
                 mask[2] = True   # EXTEND
-            if elapsed >= min_green or emergency:
+            if elapsed >= min_green:
                 mask[1] = True   # SWITCH
-            if has_amb and amb_axis:
+            same_axis = amb_axis == ("NS" if phase_ns > 0.5 else "EW")
+            if has_amb and amb_axis and (elapsed < max_hold if same_axis else elapsed >= min_green):
                 mask[3] = True   # PREEMPT_GREEN
 
+            if not mask[0]:
+                reasons[0] = reasons[2] = "Maximum green hold reached"
+            if not mask[1]:
+                reasons[1] = "Minimum green has not elapsed"
+            if not mask[3]:
+                if not has_amb or not amb_axis:
+                    reasons[3] = "No known ambulance approach within the preemption window"
+                else:
+                    reasons[3] = "Maximum green hold reached" if same_axis else "Minimum green has not elapsed"
             if not np.any(mask):
                 mask[0] = True
+                reasons[0] = None
 
-        action = self.rl_model.predict(obs, mask=mask)
+        # Keep custom policy overrides working. Only show Q-values that actually selected the action.
+        from clearpath.rl.train import SharedJunctionPolicy
+        values = None
+        start = perf_counter()
+        if type(self.rl_model) is SharedJunctionPolicy:
+            values = self.rl_model.action_values(obs)
+            action = self.rl_model.select_action(values, mask)
+        else:
+            action = self.rl_model.predict(obs, mask=mask)
+        self.inference_wall_s += perf_counter() - start
+        self.inference_calls += 1
+        rejected = not isinstance(action, (int, np.integer)) or not 0 <= action < len(mask) or not mask[action]
+        if rejected:
+            self.policy_mask_rejections += 1
+            action = int(np.flatnonzero(mask)[0])
+        self.latest_rl_decision = {
+            "tick": now, "kind": "learned", "schema": schema,
+            "algorithm": "DQN" if values is not None else getattr(self.rl_model, "algorithm", "RL"),
+            "input_signal_phase": world_view.signals.get(self.id), "observation": obs.tolist(),
+            "selected_action": int(action), "q_values": values.tolist() if values is not None else None,
+            "mask": mask.tolist(), "mask_reasons": reasons, "ambulance_distance_m": distance,
+            "ambulance_eta_s": float(amb_eta) if distance is not None else None,
+            "include_neighbors": getattr(self.rl_model, "include_neighbors", True) if schema == OBSERVATION_SCHEMA else False,
+            "explanation": (
+                "The controller rejected an invalid policy action and used a safe fallback."
+                if rejected else "Selected the highest estimated Q-value among allowed actions."
+                if values is not None else "Selected by the configured policy using the action mask."
+            ),
+        }
 
         # Apply action
         if action == 1:  # SWITCH

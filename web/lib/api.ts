@@ -1,3 +1,5 @@
+import type { BenchmarkData, InspectorKind, InspectorSnapshot } from "./inspection";
+
 /**
  * Typed FastAPI client and HMAC-SHA256 request builders matching clearpath/api/server.py
  * and clearpath/agents/tokens.py.
@@ -101,6 +103,9 @@ export interface Metrics {
 }
 
 export interface SimulationState {
+  junction_policy?: string;
+  tick_seconds?: number;
+  inspector_vehicle_ids?: string[];
   tick: number;
   preemption_enabled: boolean;
   vehicles: VehicleState[];
@@ -304,6 +309,8 @@ export async function buildSignedEmergencyRequest(
   };
 }
 
+export class ApiHttpError extends Error {}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 25000);
@@ -318,7 +325,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       },
     });
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
+      throw new ApiHttpError(`HTTP ${res.status}`);
     }
     return (await res.json()) as T;
   } finally {
@@ -328,6 +335,9 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const liveApi = {
   health: () => requestJson<HealthResponse>("/health"),
+  inspect: (kind: InspectorKind, identifier: string) =>
+    requestJson<InspectorSnapshot>(`/inspector?kind=${kind}&identifier=${encodeURIComponent(identifier)}`),
+  evaluation: () => requestJson<BenchmarkData>("/evaluation"),
   state: () => requestJson<SimulationState>("/state"),
   metrics: () => requestJson<Metrics>("/metrics"),
   messages: (limit = 50) => requestJson<BusMessage[]>(`/messages?limit=${limit}`),

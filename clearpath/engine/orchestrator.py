@@ -37,6 +37,7 @@ the same engine object across baseline / ClearPath runs.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from clearpath.agents.dispatcher import DispatcherAgent
@@ -45,10 +46,14 @@ from clearpath.agents.junction import JunctionAgent
 from clearpath.agents.security import SecurityAgent
 from clearpath.bus.message_bus import MessageBus
 from clearpath.bus.messages import (
-    PreemptionRequest, RecoveryStarted, ReserveNack, RoutePlan,
+    PreemptionRequest, RecoveryStarted, ReserveNack, RevokePreemption, RoutePlan,
 )
 from clearpath.config import SimConfig, load_config
+from clearpath.agents.max_pressure import apply_max_pressure
+from clearpath.scenarios.traffic import POLICIES, ScenarioEvents, resolve_scenario
+from clearpath.engine.decision_telemetry import DecisionTelemetry
 from clearpath.engine.metrics import MetricsCollector
+from clearpath.sim.backend import SimulationBackend
 from clearpath.sim.simulator import Simulator
 
 logger = logging.getLogger("clearpath.engine.ClearPathEngine")
@@ -66,7 +71,7 @@ _NEGOTIATION_TYPES = frozenset(
 class _ActuatorProxy:
     """Queues actuations from agents and applies them to the simulator when preemption is enabled."""
 
-    def __init__(self, sim: Simulator, engine: ClearPathEngine) -> None:
+    def __init__(self, sim: SimulationBackend, engine: ClearPathEngine) -> None:
         self.sim = sim
         self.engine = engine
         self.pending: List[Tuple[Any, ...]] = []
@@ -122,14 +127,21 @@ class ClearPathEngine:
         preemption_enabled: bool = True,
         demand_level: str = "med",
         baseline: Optional[MetricsCollector] = None,
-        junction_policy: str = "rule",
+        junction_policy: Optional[str] = None,
         rl_model: Optional[Any] = None,
+        simulator_factory=Simulator,
     ) -> None:
-        self.config = config or load_config()
-        self.preemption_enabled = preemption_enabled
-        self.demand_level = demand_level
-        self.junction_policy = junction_policy
+        self.config, self.scenario = resolve_scenario(config or load_config())
+        self.junction_policy = junction_policy or self.config.junction_policy
+        if self.junction_policy not in POLICIES:
+            raise ValueError(f"Unknown junction policy: {self.junction_policy}")
+        if self.config.emergency_priority.mode == "adaptive" and self.junction_policy in {"rl", "ppo"}:
+            raise ValueError("Adaptive emergency arbitration requires the rule-based junction controller")
+        self.preemption_requested = preemption_enabled
+        self.preemption_enabled = preemption_enabled and self.junction_policy not in {"fixed_time", "max_pressure"}
+        self.demand_level = self.scenario.demand if self.scenario is not None else demand_level
         self.rl_model = rl_model
+        self._simulator_factory = simulator_factory
         self.current_tick: int = 0
 
         self._build(baseline)
@@ -142,8 +154,41 @@ class ClearPathEngine:
         """(Re-)initialise all components from scratch."""
         cfg = self.config
 
-        self.bus = MessageBus(seed=cfg.seed)
-        self.sim = Simulator(cfg, demand_level=self.demand_level)
+        self._last_msg_idx = 0
+        self.decisions = DecisionTelemetry()
+        self.inspector_rewards = {}
+        self.inspector_reward_tick = None
+        self._diagnostic_switches = set()
+        self._diagnostic_reward = None
+        if self.junction_policy in {"rl", "ppo"}:
+            from clearpath.rl.rewards import MultiObjectiveReward, RewardConfig
+            self._diagnostic_reward = MultiObjectiveReward(RewardConfig())
+        self.emergency_conflicts = []
+        self.emergency_lifecycle = []
+        self._terminal_requests = {}
+        self._conflict_offsets = {}
+        self.bus = MessageBus(
+            seed=cfg.seed, latency_ticks=1 if cfg.bus_latency_ticks is None else cfg.bus_latency_ticks,
+            drop_probability=cfg.bus_drop_probability or 0.0,
+        )
+        self.scenario_events = ScenarioEvents(self.scenario) if self.scenario is not None else None
+        supported = getattr(self._simulator_factory, "supported_policies", None)
+        if supported is not None and self.junction_policy not in supported:
+            raise ValueError(f"Selected simulator does not support {self.junction_policy}")
+        if self.junction_policy == "ppo" and self.rl_model is None:
+            path = cfg.ppo_checkpoint or os.environ.get("CLEARPATH_PPO_CHECKPOINT")
+            if not path:
+                raise ValueError("PPO requires a trained checkpoint configured by the operator")
+            try:
+                from clearpath.rl.ppo import PPOJunctionPolicy
+                self.rl_model = PPOJunctionPolicy.load(path)
+            except (ImportError, FileNotFoundError) as exc:
+                raise ValueError("PPO dependencies or the configured checkpoint are unavailable") from exc
+        self.sim: SimulationBackend = self._simulator_factory(cfg, demand_level=self.demand_level)
+        supported = getattr(self.sim, "supported_policies", None)
+        if supported is not None and self.junction_policy not in supported:
+            self.sim.close()
+            raise ValueError(f"Selected simulator does not support {self.junction_policy}")
 
         clock = lambda: float(self.sim.current_tick)   # noqa: E731
 
@@ -161,7 +206,7 @@ class ClearPathEngine:
         self.junctions: Dict[str, JunctionAgent] = {
             node: JunctionAgent(
                 node, self.bus, cfg, self.sim.network, self.actuator,
-                policy=self.junction_policy, rl_model=self.rl_model,
+                policy="rl" if self.junction_policy in {"rl", "ppo"} else "rule", rl_model=self.rl_model,
             )
             for node in self.sim.network.graph.nodes
         }
@@ -196,14 +241,25 @@ class ClearPathEngine:
         5. apply agent actuations to the simulator
         6. metrics.record()
         """
+        if self.scenario_events is not None:
+            self.scenario_events.before_tick(self)
         self.current_tick += 1
         t = self.current_tick
 
         # 1. Advance physics
+        approaches = [
+            (vehicle, vehicle.edge[1]) for vehicle in self.sim.vehicles.values() if vehicle.is_ambulance
+        ] if self._diagnostic_reward is not None else ()
         self.sim.step()
 
         # 2. Snapshot world
         world_view = self.sim.get_world_view()
+        if self._diagnostic_reward is not None:
+            self.inspector_rewards = self._diagnostic_reward.components(
+                self.sim, world_view, None, None, self._diagnostic_switches,
+                additional_approaches=approaches,
+            )
+            self.inspector_reward_tick = t
 
         # 3. Bus delivery
         self.bus.step(t)
@@ -212,8 +268,17 @@ class ClearPathEngine:
         for vid in list(self._active_ambulances):
             veh = self.sim.vehicles.get(vid)
             if veh is None:
+                if vid in getattr(self.sim, "pending_ambulances", ()):
+                    continue
                 # Ambulance completed its run
-                self._active_ambulances.pop(vid, None)
+                if self.config.emergency_priority.mode == "adaptive":
+                    reason = "completed" if vid in self.sim.completed_ambulances else "vehicle unavailable"
+                    self.cancel_emergency(vid, reason)
+                else:
+                    self._active_ambulances.pop(vid, None)
+                continue
+            if self.config.emergency_priority.mode == "adaptive" and t >= self._active_ambulances[vid]["expires_at"]:
+                self.cancel_emergency(vid, "request expired")
                 continue
             # Build a lightweight telemetry object from live state
             x, y = self.sim.network.edge_position(veh.edge, veh.offset_m)
@@ -228,7 +293,8 @@ class ClearPathEngine:
                 lane=veh.lane,
                 vehicle_id=vid,
             )
-            self.security.validate_stream(telem)
+            if not self.security.validate_stream(telem) and self.config.emergency_priority.mode == "adaptive":
+                self.cancel_emergency(vid, "authorization revoked")
 
         # 4b. Dispatcher reroute check
         self.dispatcher.step(world_view, t)
@@ -244,21 +310,64 @@ class ClearPathEngine:
                     curr_target = veh.edge[1]
                     if curr_target in curr_path:
                         target_idx = curr_path.index(curr_target)
-                        veh.route = list(curr_path[target_idx + 1:])
+                        self.sim.update_route(vid, curr_path[target_idx + 1:])
 
         # 4c. Junction agents
-        for junction in self.junctions.values():
-            junction.step(world_view, t)
+        if self.junction_policy not in {"fixed_time", "max_pressure"}:
+            for junction in self.junctions.values():
+                junction.step(world_view, t)
+                offset = self._conflict_offsets.get(junction.id, 0)
+                for event in junction.conflict_events[offset:]:
+                    for vehicle_id, impact in event["estimated_impact"].items():
+                        if impact["movement"] != "mutually_exclusive":
+                            continue
+                        count = len(self.dispatcher.reroute_events)
+                        self.dispatcher.consider_conflict_reroute(
+                            vehicle_id, junction.id, impact["estimated_delay_s"], world_view,
+                        )
+                        decisions = self.dispatcher.reroute_events[count:]
+                        event["rerouting"].extend(decisions or [{
+                            "vehicle_id": vehicle_id, "reason": "no eligible detour meeting route and cooldown guards",
+                        }])
+                    self.emergency_conflicts.append(event)
+                    self.decisions.event(t, "conflict", junction.id,
+                                         f"Selected {event['selected_emergency']}. {event['reason']}.")
+                self._conflict_offsets[junction.id] = len(junction.conflict_events)
 
         # 4d. Guidance
         self.guidance.step(world_view, t)
 
         # 4e. Apply agent actuations to simulator
         self.actuator.apply()
+        if self._diagnostic_reward is not None:
+            self._diagnostic_switches = {
+                node for node, junction in self.junctions.items()
+                if junction.latest_rl_decision and junction.latest_rl_decision["tick"] == t
+                and junction.latest_rl_decision.get("mask", [False])[0]
+                and world_view.signals[node] != self.sim.signals[node].phase.value
+                and self.sim.signals[node].phase.value.endswith("YELLOW")
+            }
+        if self.junction_policy in {"max_pressure", "emergency_max_pressure"}:
+            protected = {
+                node for node, junction in self.junctions.items()
+                if self.preemption_enabled and junction.has_emergency_control
+            }
+            apply_max_pressure(self.sim, world_view, protected)
+        if self.scenario_events is not None:
+            self.scenario_events.record_reroutes(self)
 
         # 5. Metrics – scan newly published messages for negotiation / recovery
         self._process_new_messages()
+        self.decisions.collect(self)
         self.metrics.record(t, world_view, self.sim)
+        emergency_override = any(
+            signal.is_preempted and (signal.override_reason.startswith("ambulance ") or signal.override_reason == "rl_preempt")
+            for signal in self.sim.signals.values()
+        )
+        if emergency_override:
+            self.metrics.on_preemption_start(t, world_view)
+        else:
+            self.metrics.on_preemption_end(t, world_view)
 
     def submit_emergency_request(
         self,
@@ -302,6 +411,7 @@ class ClearPathEngine:
         )
 
         if not auth.is_authenticated:
+            self.decisions.event(self.current_tick, "security", request.vehicle_id, "Emergency request rejected by the gateway.")
             logger.info(
                 "Rejected preemption for %s: %s", request.vehicle_id, auth.security_log
             )
@@ -315,6 +425,10 @@ class ClearPathEngine:
             return {"authenticated": False, "auth": auth, "dispatch": None}
 
         # Plan the corridor
+        if (self.config.emergency_priority.mode == "adaptive"
+                and (request.vehicle_id in self._active_ambulances
+                     or request.vehicle_id in self._terminal_requests)):
+            return {"authenticated": True, "auth": auth, "dispatch": {"dispatched": False, "reason": "request already active or closed this tick"}}
         world_view = self.sim.get_world_view()
         dispatch = self.dispatcher.dispatch(
             request.vehicle_id,
@@ -322,33 +436,31 @@ class ClearPathEngine:
             incident_type,
             world_view,
             target_hospital_id=target_hospital_id,
+            severity=request.severity,
         )
 
+        self.decisions.dispatch(self.current_tick, dispatch, self.dispatcher._plans.get(request.vehicle_id), target_hospital_id)
         if dispatch.get("dispatched"):
             path = dispatch["path"]
             vid = request.vehicle_id
             if vid not in self.sim.vehicles:
                 try:
-                    spawned_id = self.sim.spawn_ambulance(path[0], path[-1], route=list(path))
-                    if spawned_id != vid:
-                        amb = self.sim.vehicles.pop(spawned_id)
-                        amb.id = vid
-                        self.sim.vehicles[vid] = amb
+                    self.sim.spawn_ambulance(path[0], path[-1], route=list(path), vehicle_id=vid)
                 except Exception as exc:
                     logger.warning("Could not spawn ambulance: %s", exc)
             else:
                 amb = self.sim.vehicles[vid]
                 if len(path) >= 2 and (path[0], path[1]) == amb.edge:
-                    amb.route = list(path[2:])
+                    self.sim.update_route(vid, path[2:])
                 elif len(path) >= 1 and path[0] == amb.edge[1]:
-                    amb.route = list(path[1:])
+                    self.sim.update_route(vid, path[1:])
 
-            if self.preemption_enabled:
+            if self.preemption_enabled or self.scenario is not None:
                 self._active_ambulances[vid] = {
                     "plan": dispatch,
                     "start_tick": self.current_tick,
+                    "expires_at": self.current_tick + self.config.emergency_priority.request_lifetime_s,
                 }
-                self.metrics.on_preemption_start(self.current_tick, world_view)
                 logger.info("Dispatched %s → %s (preemption active)", vid, dispatch.get("hospital_id"))
             else:
                 logger.info("Dispatched %s → %s (baseline run, no preemption)", vid, dispatch.get("hospital_id"))
@@ -356,6 +468,27 @@ class ClearPathEngine:
             logger.warning("Dispatch failed for %s: %s", request.vehicle_id, dispatch.get("reason", "unknown"))
 
         return {"authenticated": True, "auth": auth, "dispatch": dispatch}
+
+    def cancel_emergency(self, vehicle_id: str, reason: str = "cancelled") -> bool:
+        """Close an active request without removing the physical vehicle."""
+        if self._active_ambulances.pop(vehicle_id, None) is None:
+            return False
+        self._terminal_requests[vehicle_id] = self.current_tick
+        self.dispatcher.close_request(vehicle_id)
+        message = RevokePreemption(
+            vehicle_id=vehicle_id, reason=reason, ts=float(self.current_tick),
+            sender="engine", recipient="*",
+        )
+        for junction in self.junctions.values():
+            junction.cancel_reservation(vehicle_id, float(self.current_tick), reason)
+        self.guidance.on_message(message)
+        self.bus.publish(message)
+        self.decisions.event(self.current_tick, "request closed", vehicle_id, reason)
+        self.emergency_lifecycle.append({
+            "type": "emergency_request_closed", "tick": self.current_tick,
+            "vehicle_id": vehicle_id, "reason": reason,
+        })
+        return True
 
     def reset(self, seed: Optional[int] = None) -> None:
         """Tear down and rebuild the engine, optionally with a new RNG seed.
@@ -374,7 +507,12 @@ class ClearPathEngine:
         self.current_tick = 0
         self._active_ambulances = {}
         self._blocked_requests = []
+        self.sim.close()
         self._build(baseline=self.metrics.baseline)
+
+    def close(self) -> None:
+        """Release backend resources when the caller finishes a run."""
+        self.sim.close()
 
     def inject_traffic_jam(self, u: str, v: str, num_vehicles: int = 8) -> List[str]:
         """Inject an intentional civilian traffic bottleneck onto a road corridor."""
@@ -410,6 +548,7 @@ class ClearPathEngine:
         }
         return {
             "tick": self.current_tick,
+            "tick_seconds": self.config.tick_seconds,
             "preemption_enabled": self.preemption_enabled,
             "vehicles": vehicles_data,
             "signals": signals_data,
@@ -419,6 +558,16 @@ class ClearPathEngine:
             "blocked_requests": list(self._blocked_requests),
             "vms_board": dict(self.guidance.vms_board),
             "metrics_summary": self.metrics.summary(),
+            "scenario": self.config.scenario,
+            "junction_policy": self.junction_policy,
+            "emergency_priority": self.preemption_enabled,
+            "scenario_events": list(self.scenario_events.events) if self.scenario_events else [],
+            "inspector_vehicle_ids": sorted(set(self.sim.ambulance_starts) | self.decisions.dispatches.keys())[-64:],
+            "closed_edges": [list(edge) for edge in sorted(self.sim.closed_edges)],
+            "emergency_arbitration": self.config.emergency_priority.mode,
+            "emergency_conflicts": list(self.emergency_conflicts),
+            "emergency_reroutes": list(self.dispatcher.reroute_events),
+            "emergency_lifecycle": list(self.emergency_lifecycle),
         }
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -447,9 +596,9 @@ class ClearPathEngine:
             if msg_type in _NEGOTIATION_TYPES:
                 self.metrics.on_negotiation_message(msg_type)
             if msg_type == "RecoveryStarted":
-                jid = getattr(msg, "junction_id", "")
-                dur = float(getattr(msg, "recovery_duration_s", 0.0))
-                self.metrics.on_recovery(jid, dur)
+                self.metrics.on_recovery_start(msg.junction_id, msg.ts)
+            elif msg_type == "RecoveryDone":
+                self.metrics.on_recovery_end(msg.junction_id, msg.ts)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

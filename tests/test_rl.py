@@ -129,20 +129,16 @@ def test_rl_env_reward_components():
 # ─────────────────────────────────────────────────────────────────────────────
 
 def test_qnetwork_forward_and_train_step():
-    net = QNetwork(in_dim=OBS_DIM, out_dim=NUM_ACTIONS, lr=0.01, seed=42)
-    x = np.random.randn(8, OBS_DIM).astype(np.float32)
+    net = QNetwork(in_dim=OBS_DIM, out_dim=NUM_ACTIONS, lr=0.001, seed=42)
+    rng = np.random.default_rng(42)
+    x = rng.random((8, OBS_DIM), dtype=np.float32)
+    assert net.forward(x).shape == (8, NUM_ACTIONS)
 
-    q = net.forward(x)
-    assert q.shape == (8, NUM_ACTIONS)
-
-    actions = np.random.randint(0, NUM_ACTIONS, size=8)
-    targets = np.random.randn(8).astype(np.float32)
-
-    loss1 = net.train_step(x, actions, targets)
-    loss2 = net.train_step(x, actions, targets)
-    assert isinstance(loss1, float)
-    # Loss should decrease on identical target
-    assert loss2 <= loss1 + 1e-4
+    actions = rng.integers(0, NUM_ACTIONS, size=8)
+    targets = rng.normal(size=8).astype(np.float32)
+    losses = [net.train_step(x, actions, targets) for _ in range(20)]
+    assert np.isfinite(losses).all()
+    assert losses[-1] < losses[0]
 
 
 def test_shared_junction_policy_save_and_load(tmp_path: Path):

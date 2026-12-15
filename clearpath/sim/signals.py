@@ -148,6 +148,18 @@ class SignalController:
                 self.time_in_phase_s = 0.0
             self.pending_target = SignalPhase.EW_GREEN
 
+    def request_normal_phase(self, target: str) -> None:
+        """Start an ordinary cross-axis transition without a preemption lock."""
+        if self.is_preempted or self.time_in_phase_s < self.config.min_green_for_cross_s:
+            return
+        if self.phase == SignalPhase.NS_GREEN and target == "EW":
+            self.phase = SignalPhase.NS_YELLOW
+        elif self.phase == SignalPhase.EW_GREEN and target == "NS":
+            self.phase = SignalPhase.EW_YELLOW
+        else:
+            return
+        self.time_in_phase_s = 0.0
+
     def force_phase(
         self,
         target_phase: SignalPhase | str,

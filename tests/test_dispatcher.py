@@ -205,6 +205,14 @@ def test_refuses_to_dispatch_without_authentication(tmp_path: Any) -> None:
     assert not any(isinstance(msg, RoutePlan) for msg in bus.message_log)
 
 
+def test_rejected_request_does_not_revoke_existing_authorization(tmp_path: Any) -> None:
+    hospital = _hospital("HOSP_FAR", "j_0_4", {"trauma": 5}, 10.0, ["trauma"])
+    agent = _dispatcher(tmp_path, [hospital])
+    agent.on_message(AuthResult(vehicle_id="AMB_1", is_authenticated=False))
+
+    assert agent.dispatch("AMB_1", (0.0, 0.0), "trauma", _world())["dispatched"]
+
+
 def test_replan_avoids_blocked_node(tmp_path: Any) -> None:
     """A junction rejection moves the path and re-publishes it to the corridors."""
     hospitals = [_hospital("HOSP_FAR", "j_0_4", {"trauma": 5}, 10.0, ["trauma"])]

@@ -201,3 +201,17 @@ def test_cors_origins_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "http://localhost:3000" in origins
     assert "https://clear-path.vercel.app" in origins
     assert "https://demo.example.com" in origins
+
+
+def test_reset_selects_traffic_scenario_and_policy(client):
+    try:
+        response = client.post("/reset?seed=17&scenario=road_blockage&policy=max_pressure&size=3")
+        assert response.status_code == 200
+        state = client.get("/state").json()
+        assert state["scenario"] == "road_blockage"
+        assert state["junction_policy"] == "max_pressure"
+        assert not state["emergency_priority"]
+        assert state["closed_edges"] == []
+        assert client.post("/reset?scenario=does_not_exist").status_code == 422
+    finally:
+        create_engine()

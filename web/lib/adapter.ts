@@ -5,6 +5,7 @@
  */
 
 import {
+  ApiHttpError,
   liveApi,
   type BusMessage,
   type DispatchPlan,
@@ -351,14 +352,16 @@ function mockEmergency(req: EmergencyRequest): EmergencyResponse {
 async function withFallback<T>(
   remote: () => Promise<T>,
   fallback: () => T,
+  selectedSource?: Source,
 ): Promise<AdapterResult<T>> {
-  if (FORCE_MOCK) {
+  if (FORCE_MOCK || selectedSource === "mock") {
     return { data: fallback(), source: "mock" };
   }
   try {
     const res = await remote();
     return { data: res, source: "live" };
   } catch (err) {
+    if (selectedSource === "live" || err instanceof ApiHttpError) throw err;
     return {
       data: fallback(),
       source: "mock",
@@ -387,16 +390,17 @@ export const data = {
       () => mock.messages.slice(-limit),
     ),
 
-  step: (n = 1): Promise<AdapterResult<SimulationState>> =>
+  step: (n = 1, source?: Source): Promise<AdapterResult<SimulationState>> =>
     withFallback(
       () => liveApi.step(n),
       () => {
         mock.tick += Math.max(1, Math.round(n));
         return buildState();
       },
+      source,
     ),
 
-  reset: (seed?: number): Promise<AdapterResult<{ status: string; seed?: number | null; tick: number }>> =>
+  reset: (seed?: number, source?: Source): Promise<AdapterResult<{ status: string; seed?: number | null; tick: number }>> =>
     withFallback(
       () => liveApi.reset(seed),
       () => {
@@ -416,11 +420,13 @@ export const data = {
         mock.reasonHistogram = {};
         return { status: "reset", seed: seed ?? 42, tick: 0 };
       },
+      source,
     ),
 
-  emergency: (body: EmergencyRequest): Promise<AdapterResult<EmergencyResponse>> =>
+  emergency: (body: EmergencyRequest, source?: Source): Promise<AdapterResult<EmergencyResponse>> =>
     withFallback(
       () => liveApi.emergency(body),
       () => mockEmergency(body),
+      source,
     ),
 };

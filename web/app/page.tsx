@@ -144,7 +144,7 @@ export default function LandingPage() {
           <div className="md:col-span-7 md:col-start-6">
             <div className="border border-hairline bg-surface/30 p-6">
               <div className="mono-label flex items-center justify-between">
-                <span>11 → 64 → 32 → 4</span>
+                <span>LEGACY DQN · 11 → 64 → 32 → 4</span>
                 <span className="text-ink">PURE NUMPY</span>
               </div>
               <NetworkDiagram />
@@ -164,7 +164,7 @@ export default function LandingPage() {
               </div>
             </div>
             <p className="mono-label mt-3 text-[0.54rem]">
-              RESULTS.MD §6 / 3x3 GRID / 160 TICKS / SEED 42
+              HISTORICAL RUN / 3x3 GRID / 160 TICKS / SEED 42
             </p>
           </div>
         </div>

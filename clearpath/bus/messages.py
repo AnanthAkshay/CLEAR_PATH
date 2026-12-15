@@ -151,6 +151,9 @@ class EtaNotice(Message):
     eta_t: float = 0.0
     approach_edge: str = ""
     exit_edge: str = ""
+    severity: str = "HIGH"
+    alternative_routes: int = 0
+    expires_at: float | None = None
 
 
 @dataclass

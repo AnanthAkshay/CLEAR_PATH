@@ -10,10 +10,12 @@ import {
   type SimulationState,
 } from "@/lib/api";
 import { data, type Source } from "@/lib/adapter";
-import { hospitalById, hospitalByNode, hospitalPoint, junctionPoint, routePoints } from "@/lib/scene";
+import { BLOCK_M, hospitalById, hospitalByNode, hospitalPoint, junctionPoint, routePoints } from "@/lib/scene";
 import { GlyphPause, GlyphPlay, GlyphReset } from "./glyphs";
 import { Button, Scrubber, SectionLabel, SourceTag, Tag } from "./primitives";
 import { SceneLayer } from "./SceneLayer";
+import { AgentInspector } from "./AgentInspector";
+import type { InspectorKind } from "@/lib/inspection";
 
 type Scenario = "normal" | "emergency" | "spoofed";
 type OriginId = "j_0_0" | "j_3_5" | "j_5_1";
@@ -70,6 +72,14 @@ export function SimulatorView() {
   const [source, setSource] = useState<Source>("mock");
   const [error, setError] = useState<string | undefined>(undefined);
   const [running, setRunning] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+  const [agent, setAgent] = useState<{ kind: InspectorKind; id: string }>({ kind: "junction", id: "j_0_0" });
+
+  function inspect(kind: InspectorKind, id: string) {
+    setAgent({ kind, id });
+    setInspecting(true);
+    requestAnimationFrame(() => document.getElementById("agent-inspector")?.scrollIntoView({ block: "start" }));
+  }
   const [busy, setBusy] = useState(false);
   const [scenario, setScenario] = useState<Scenario>("normal");
   const [origin, setOrigin] = useState<OriginId>("j_0_0");
@@ -84,12 +94,16 @@ export function SimulatorView() {
   const scenarioSent = useRef<Scenario | null>(null);
 
   const refresh = useCallback(async () => {
-    const [stateResult, messagesResult] = await Promise.all([data.state(), data.messages(24)]);
-    setState(stateResult.data);
-    setMetrics(stateResult.data.metrics_summary);
-    setMessages(messagesResult.data);
-    setSource(stateResult.source);
-    setError(stateResult.error);
+    try {
+      const [stateResult, messagesResult] = await Promise.all([data.state(), data.messages(24)]);
+      setState(stateResult.data);
+      setMetrics(stateResult.data.metrics_summary);
+      setMessages(messagesResult.source === stateResult.source ? messagesResult.data : []);
+      setSource(stateResult.source);
+      setError(stateResult.error);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not read the simulation");
+    }
   }, []);
 
   useEffect(() => {
@@ -111,15 +125,22 @@ export function SimulatorView() {
     let timer = 0;
 
     const tickOnce = async () => {
-      const result = await data.step(1);
-      if (cancelled) return;
-      setState(result.data);
-      setMetrics(result.data.metrics_summary);
-      setSource(result.source);
-      setError(result.error);
-      const log = await data.messages(24);
-      if (!cancelled) setMessages(log.data);
-      timer = window.setTimeout(tickOnce, 600);
+      try {
+        const result = await data.step(1, source);
+        if (cancelled) return;
+        setState(result.data);
+        setMetrics(result.data.metrics_summary);
+        setSource(result.source);
+        setError(result.error);
+        const log = await data.messages(24);
+        if (!cancelled && log.source === source) setMessages(log.data);
+        timer = window.setTimeout(tickOnce, 600);
+      } catch (caught) {
+        if (!cancelled) {
+          setRunning(false);
+          setError(caught instanceof Error ? caught.message : "Simulation step failed");
+        }
+      }
     };
 
     timer = window.setTimeout(tickOnce, 250);
@@ -127,7 +148,7 @@ export function SimulatorView() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [running]);
+  }, [running, source]);
 
   const dispatchScenario = useCallback(
     async (next: Scenario, tick: number, from: OriginId) => {
@@ -161,13 +182,13 @@ export function SimulatorView() {
               incident_loc: [point.x, point.y],
               telemetry,
             });
-      const result = await data.emergency(body);
+      const result = await data.emergency(body, source);
       const log = await data.messages(24);
-      setMessages(log.data);
-      // The plan exists only in this response, so keep it locally.
+      if (log.source === source) setMessages(log.data);
+      // Retain the initial response until a matching route notice arrives.
       setDispatch(result.data.dispatch ? { plan: result.data.dispatch, startTick: tick } : null);
     },
-    [],
+    [source],
   );
 
   async function toggleRun() {
@@ -176,8 +197,13 @@ export function SimulatorView() {
       return;
     }
     if (scenario !== "normal" && scenarioSent.current !== scenario) {
-      scenarioSent.current = scenario;
-      await dispatchScenario(scenario, state?.tick ?? 0, origin);
+      try {
+        await dispatchScenario(scenario, state?.tick ?? 0, origin);
+        scenarioSent.current = scenario;
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : "Emergency request failed");
+        return;
+      }
     }
     setRunning(true);
   }
@@ -185,40 +211,50 @@ export function SimulatorView() {
   async function reset() {
     setRunning(false);
     setBusy(true);
-    scenarioSent.current = null;
-    ambulanceStart.current = null;
-    setDispatch(null);
-    const result = await data.reset(42);
-    setSource(result.source);
-    await refresh();
-    setBusy(false);
+    try {
+      await data.reset(42, source);
+      scenarioSent.current = null;
+      ambulanceStart.current = null;
+      setDispatch(null);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Reset failed");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function seek(target: number) {
     if (!state || target <= state.tick) return;
-    const result = await data.step(Math.min(1000, target - state.tick));
-    setState(result.data);
-    setMetrics(result.data.metrics_summary);
-    setSource(result.source);
+    try {
+      const result = await data.step(Math.min(1000, target - state.tick), source);
+      setState(result.data);
+      setMetrics(result.data.metrics_summary);
+      setError(undefined);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Simulation step failed");
+    }
   }
 
   const ambulance = state?.vehicles.find((vehicle) => vehicle.kind === "ambulance");
   const busPlan = useMemo(
-    () => [...messages].reverse().find((message) => message.type === "RoutePlan"),
-    [messages],
+    () => [...messages].reverse().find((message) => message.type === "RoutePlan" && message.vehicle_id === ambulance?.id),
+    [messages, ambulance?.id],
   );
   const path = useMemo(() => {
-    const nodes = dispatch?.plan.path ?? busPlan?.path_nodes;
+    const nodes = busPlan?.path_nodes ?? (dispatch?.plan.vehicle_id === ambulance?.id ? dispatch?.plan.path : undefined);
     if (Array.isArray(nodes) && nodes.length > 1 && nodes.every((node) => typeof node === "string")) {
-      return nodes as string[];
+      if (!ambulance || nodes.some((node, i) => node === ambulance.edge[0] && nodes[i + 1] === ambulance.edge[1])) {
+        return nodes as string[];
+      }
     }
-    return DEFAULT_PATH;
-  }, [dispatch, busPlan]);
+    return ambulance?.edge ?? (source === "mock" ? DEFAULT_PATH : []);
+  }, [dispatch, busPlan, ambulance, source]);
   const points = useMemo(() => routePoints(path), [path]);
 
   const hospital =
-    dispatch?.plan.hospital_id ??
-    (typeof busPlan?.hospital_id === "string" ? busPlan.hospital_id : "—");
+    (typeof busPlan?.hospital_id === "string" ? busPlan.hospital_id : undefined) ??
+    (dispatch?.plan.vehicle_id === ambulance?.id ? dispatch?.plan.hospital_id : undefined) ?? "—";
   // A RoutePlan carries the facility id; the bus fallback may only carry the
   // corridor, whose terminal node is the facility itself.
   const destination = useMemo(
@@ -226,13 +262,18 @@ export function SimulatorView() {
     [hospital, path],
   );
   const destinationPoint = useMemo(() => hospitalPoint(destination), [destination]);
-  const totalEta = dispatch?.plan.total_eta_s ?? fieldNumber(busPlan?.total_eta_s);
-  const startTick = dispatch ? dispatch.startTick : ambulanceStart.current;
-  const elapsed = startTick !== null && state ? Math.max(0, state.tick - startTick) : 0;
+  const currentDispatch = ambulance && dispatch?.plan.vehicle_id === ambulance.id ? dispatch : null;
+  const totalEta = fieldNumber(busPlan?.total_eta_s) ?? currentDispatch?.plan.total_eta_s ?? null;
+  const tickSeconds = state?.tick_seconds ?? 1;
+  const routeStartTick = busPlan?.ts ?? currentDispatch?.startTick ?? ambulanceStart.current;
+  const elapsed = routeStartTick !== null && state ? Math.max(0, state.tick - routeStartTick) * tickSeconds : 0;
   const remaining = totalEta !== null ? Math.max(0, totalEta - elapsed) : null;
-  const progress = totalEta !== null ? Math.min(1, elapsed / totalEta) : 0;
+  const currentLeg = ambulance ? path.findIndex((node, i) => node === ambulance.edge[0] && path[i + 1] === ambulance.edge[1]) : -1;
+  const progress = ambulance && currentLeg >= 0
+    ? (currentLeg + Math.min(1, Math.max(0, ambulance.offset_m / BLOCK_M))) / (path.length - 1)
+    : 0;
 
-  const etaTable = (dispatch?.plan.eta_by_junction ?? busPlan?.eta_by_junction) as
+  const etaTable = (busPlan?.eta_by_junction ?? currentDispatch?.plan.eta_by_junction) as
     | Record<string, number>
     | undefined;
   const nextJunction = useMemo(() => {
@@ -254,6 +295,7 @@ export function SimulatorView() {
   const railTop = alerts.length ? alerts.length * BANNER_H + 16 : 16;
 
   return (
+    <>
     <div className="relative min-h-[calc(100vh-4rem)] w-full lg:h-[calc(100vh-4rem)] lg:overflow-hidden">
       {/* Slim security banners */}
       {alerts.length ? (
@@ -310,6 +352,7 @@ export function SimulatorView() {
           <SectionLabel index="C">Control</SectionLabel>
           <SourceTag source={source} error={error} />
         </div>
+        {error ? <p role="status" className="mt-2 text-xs text-emergency">{error}</p> : null}
 
         <div className="mt-4">
           <div className="mono-label mb-2 text-[0.5rem]">SCENARIO</div>
@@ -337,7 +380,7 @@ export function SimulatorView() {
           </div>
           <p className="mt-2 text-[0.64rem] leading-relaxed text-muted">
             {scenario === "normal"
-              ? "No preemption request. Signals cycle on the engine's fixed plan."
+              ? "No emergency request is sent from this control."
               : scenario === "emergency"
                 ? "POST /emergency signed with the development HMAC secret, bound to the live tick."
                 : "Same request, signature forged → the gate rejects it and no corridor opens."}
@@ -428,7 +471,13 @@ export function SimulatorView() {
         className="relative z-20 mx-3 mt-3 border border-hairline bg-raised p-4 lg:absolute lg:right-4 lg:mx-0 lg:mt-0 lg:w-[300px] lg:max-h-[calc(100vh-4rem-7.5rem)] lg:overflow-y-auto"
         style={{ top: railTop }}
       >
-        <SectionLabel index="T">Telemetry</SectionLabel>
+        <div className="flex items-center justify-between gap-2">
+          <SectionLabel index="T">Telemetry</SectionLabel>
+          <button type="button" onClick={() => inspect("dispatcher", "")}
+            className="border border-hairline px-2 py-1 text-xs text-ink hover:bg-bg focus-visible:outline focus-visible:outline-signal">
+            Inspect decisions
+          </button>
+        </div>
 
         <div className="mt-4 grid grid-cols-2 gap-x-3 gap-y-4 border-b border-hairline pb-4">
           <div>
@@ -500,7 +549,8 @@ export function SimulatorView() {
           </div>
           <div className="max-h-48 space-y-px overflow-y-auto pr-1">
             {signalEntries.map(([id, phase]) => (
-              <div key={id} className="flex items-center gap-2 border-b border-hairline py-1 font-mono text-[0.58rem]">
+              <button key={id} type="button" onClick={() => inspect("junction", id)}
+                className="flex w-full items-center gap-2 border-b border-hairline py-1 text-left font-mono text-[0.58rem] hover:bg-bg focus-visible:outline focus-visible:outline-signal">
                 <span
                   aria-hidden
                   className="h-1.5 w-1.5 shrink-0"
@@ -513,7 +563,7 @@ export function SimulatorView() {
                 >
                   {String(phase).replace(/_/g, " ")}
                 </span>
-              </div>
+              </button>
             ))}
             {!signalEntries.length ? (
               <p className="py-3 font-mono text-[0.6rem] text-muted">no snapshot yet</p>
@@ -576,5 +626,11 @@ export function SimulatorView() {
         </div>
       </div>
     </div>
+    {inspecting && <AgentInspector
+      agent={agent} onAgent={setAgent} onClose={() => setInspecting(false)}
+      live={source === "live"} junctions={signalEntries.map(([id]) => id)}
+      vehicles={state?.inspector_vehicle_ids ?? state?.active_ambulances ?? []}
+    />}
+    </>
   );
 }

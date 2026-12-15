@@ -1,5 +1,7 @@
 # ClearPath-lite REST API Specification
 
+The metrics response preserves its existing keys and adds evaluation fields for trip counts, civilian wait, queue averages, signal conflicts, preemption windows, and observed recovery. The [metrics glossary](METRICS.md) describes units, sample cohorts and nullable fields.
+
 The ClearPath-lite FastAPI service ([clearpath/api/server.py](file:///a:/CLEARPATH/clearpath/api/server.py)) provides HTTP endpoints for external orchestrators, hardware test harnesses, and automated benchmarks to control the simulation, query live state, and submit preemption requests.
 
 ## Table of Contents
@@ -354,3 +356,24 @@ If mandatory fields are missing from the request JSON:
 - For security validation rules and HMAC generation, see [SECURITY.md](SECURITY.md).
 - For Streamlit UI alternatives to the REST API, see [DASHBOARD_GUIDE.md](DASHBOARD_GUIDE.md).
 
+
+### Traffic and controller selection
+
+`POST /reset?scenario=road_blockage&policy=max_pressure&size=3&seed=42` rebuilds the simulation with those settings. The original seed-only reset retains the current preset and controller. Available policy keys are `fixed_time`, `rule`, `rl`, `max_pressure`, `emergency_max_pressure` and optional `ppo`. Pass `scenario=manual` to clear scheduled events. Invalid preset names return HTTP 422.
+
+The state response includes the tick interval in seconds as `tick_seconds`, along with `scenario`, `junction_policy`, `emergency_priority`, `scenario_events` and `closed_edges`. A closed edge is an ordered pair of junction IDs. Scenario events use the simulation tick, with scheduled interventions recorded before the next physics step. See [Upgrade log](UPGRADE_LOG.md#phase-04--traffic-scenarios-and-baseline-controllers) for the preset list and priority rules.
+
+### Emergency arbitration
+
+For a rule-based simulation, `POST /reset?policy=rule&arbitration=adaptive` enables queued emergency arbitration. `arbitration=legacy` selects the existing mechanism. State adds `emergency_arbitration`, `emergency_conflicts`, `emergency_reroutes` and `emergency_lifecycle`. Structured conflict records include contenders, normalized priority inputs and scores, the selected request, reason, estimated impact and rerouting outcome. The authenticated request endpoint is unchanged. Simulated severity weights are documented in the [upgrade log](UPGRADE_LOG.md#phase-06--adaptive-emergency-conflict-resolution).
+
+### Decision inspector and recorded evaluation
+
+- `GET /inspector?kind=junction&identifier=j_1_1` returns the current junction snapshot and the latest recorded decision. `kind=vehicle&identifier=<vehicle_id>` selects an emergency vehicle. `kind=dispatcher` selects the latest dispatch. Unknown junction or vehicle IDs return 404.
+- Junction observations include current approach densities in vehicles/km, queues in vehicles, neighboring phases and queues, signal phase timing and pending target. The RL decision is timestamped independently. It contains the input vector and phase, unmasked action values when the configured policy provides them, the mask actually used, mask reasons and selected action. The decision-time ambulance distance and ETA are estimates. The live Phase 03 diagnostic reward is measured separately from action selection.
+- Dispatcher results include recorded hospital rankings and route costs, route alternatives, the current route's congestion, adaptive priority scores and decisions, and reroute events. The chronological feed is a bounded subset of significant events. The API exposes no signing tokens in inspector telemetry.
+- `GET /evaluation` reads a saved Phase 05 `summary.json` and `manifest.json` from `CLEARPATH_BENCHMARK_DIR`, defaulting to `experiments/phase05-quick`. Absent outputs return 404. The Next.js view can read a local `summary.json` directly in the browser.
+
+### Optional PPO policy
+
+With the optional dependencies installed and a trusted checkpoint configured by the server operator via `CLEARPATH_PPO_CHECKPOINT`, `POST /reset?policy=ppo` selects MaskablePPO. The existing `policy=rl` selects NumPy DQN. Inspector decisions identify the algorithm, and PPO decisions have no DQN Q-values. See [PPO comparison](PPO.md).

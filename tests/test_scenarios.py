@@ -127,7 +127,9 @@ def test_run_spoofed_returns_metrics() -> None:
 
 def test_run_all_returns_checklist_and_files(tmp_path: Any) -> None:
     """run_all.run(seed, demand) writes summary.json and summary.md."""
-    res = run_all.run(seed=42, demand="low")
+    res = run_all.run(seed=42, demand="low", results_dir=tmp_path)
+    assert (tmp_path / "summary.json").exists()
+    assert (tmp_path / "summary.md").exists()
     assert isinstance(res, dict)
     assert res["all_passed"] is True
     assert len(res["checklist"]) >= 5

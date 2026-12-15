@@ -47,16 +47,12 @@ def run(seed: int = 42, demand: str = "med", ticks: int = 600) -> Dict[str, Any]
     config = load_config(seed=seed, max_ticks=ticks)
     engine = ClearPathEngine(config, preemption_enabled=False, demand_level=demand)
 
-    queue_length_samples: List[float] = []
 
     for t in range(1, ticks + 1):
         engine.step()
-        wv = engine.sim.get_world_view()
-        avg_q = sum(wv.queues.values()) / max(1, len(wv.queues)) if wv.queues else 0.0
-        queue_length_samples.append(avg_q)
 
     summary = engine.metrics.summary()
-    mean_queue = sum(queue_length_samples) / max(1, len(queue_length_samples))
+    mean_queue = summary["network_mean_queue"]
     completed = engine.sim.completed_vehicles
     avg_speed = summary.get("network_avg_speed_mps", 0.0)
     throughput = summary.get("network_throughput", 0.0)

@@ -60,3 +60,6 @@ clearpath-api.log
 *~
 .DS_Store
 Thumbs.db
+
+# Local benchmark outputs
+/experiments/

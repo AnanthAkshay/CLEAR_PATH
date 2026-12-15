@@ -56,7 +56,8 @@ class DispatcherAgent(Agent):
         self.clock = clock
         self._auth: Dict[str, AuthResult] = {}
         self._plans: Dict[str, Dict[str, Any]] = {}
-        self._cached_weights_tick: Optional[int] = None
+        self.reroute_events: List[Dict[str, Any]] = []
+        self._cached_weights_tick: Optional[tuple] = None
         self._cached_weights: Dict[Tuple[str, str], float] = {}
         self._static_edge_params: Dict[Tuple[str, str], Tuple[float, float, float, float]] = {}
         if hasattr(self.network, "graph"):
@@ -72,14 +73,22 @@ class DispatcherAgent(Agent):
         if isinstance(msg, AuthResult):
             if msg.is_authenticated:
                 self._auth[msg.vehicle_id] = msg
+            # A rejected submission does not revoke another valid request for this ID.
+        elif isinstance(msg, RevokePreemption):
+            if self.config.emergency_priority.mode == "adaptive":
+                self.close_request(msg.vehicle_id)
             else:
                 self._auth.pop(msg.vehicle_id, None)
-        elif isinstance(msg, RevokePreemption):
-            self._auth.pop(msg.vehicle_id, None)
+
+    def close_request(self, vehicle_id: str) -> None:
+        self._plans.pop(vehicle_id, None)
+        self._auth.pop(vehicle_id, None)
 
     def step(self, world_view: Any, t: int) -> None:
         """Periodically re-plan active corridors whose predicted cost degraded."""
-        if t % _REROUTE_EVERY_TICKS != 0:
+        if not self.config.congestion_aware_routing and not getattr(world_view, "closed_edges", ()):
+            return
+        if t % _REROUTE_EVERY_TICKS != 0 and not getattr(world_view, "closed_edges", ()):
             return
         for vehicle_id in list(self._plans):
             self.reroute_if_congested(vehicle_id, world_view)
@@ -95,6 +104,7 @@ class DispatcherAgent(Agent):
         incident_type: str,
         world_view: Any,
         target_hospital_id: Optional[str] = None,
+        severity: str = "HIGH",
     ) -> Dict[str, Any]:
         """Rank hospitals for an incident and publish the chosen corridor plan.
         
@@ -116,6 +126,7 @@ class DispatcherAgent(Agent):
 
         weights = self._weights(world_view)
         ranked, degraded = self._rank(origin, incident_type, weights)
+
         result["ranked"] = ranked
         result["degraded"] = degraded
 
@@ -154,8 +165,15 @@ class DispatcherAgent(Agent):
             return result
 
         eta, total = self._schedule(best["path"])
+        alternatives = self._alternatives(origin, best["node"], weights)
+        now = float(world_view.tick)
         plan = {
             "vehicle_id": vehicle_id,
+            "severity": severity,
+            "expires_at": now + self.config.emergency_priority.request_lifetime_s,
+            "alternatives": max(0, len(alternatives) - 1),
+            "reroute_count": 0,
+            "last_reroute_at": now,
             "origin": origin,
             "node": best["node"],
             "hospital_id": best["hospital_id"],
@@ -170,7 +188,6 @@ class DispatcherAgent(Agent):
         }
         self._plans[vehicle_id] = plan
 
-        now = float(world_view.tick)
         self._publish(plan, now)
 
         result.update(
@@ -180,7 +197,7 @@ class DispatcherAgent(Agent):
                 "path": best["path"],
                 "eta_by_junction": eta,
                 "total_eta_s": total,
-                "alternatives": self._alternatives(origin, best["node"], weights),
+                "alternatives": alternatives,
                 "reason": "ok",
             }
         )
@@ -201,7 +218,9 @@ class DispatcherAgent(Agent):
             return None
 
         start, approach, head_s = self._resolve_from(plan, world_view)
-        path = self._shortest(start, plan["node"], plan["weights"], set(blocked_nodes))
+        previous_path = list(plan["path"])
+        weights = self._weights(world_view) if world_view is not None else plan["weights"]
+        path = self._shortest(start, plan["node"], weights, set(blocked_nodes))
         if path is None:
             return None
 
@@ -211,10 +230,17 @@ class DispatcherAgent(Agent):
                 "path": path,
                 "eta_by_junction": eta,
                 "total_eta_s": total,
-                "cost": self._travel_time(path, plan["weights"]) + head_s,
+                "cost": self._travel_time(path, weights) + head_s,
+                "weights": weights,
                 "approach_edge": approach,
             }
         )
+        if previous_path != path:
+            self.reroute_events.append({
+                "type": "emergency_reroute", "tick": self.clock(),
+                "vehicle_id": vehicle_id, "reason": "Route avoided unavailable junctions",
+                "old_path": previous_path, "new_path": list(path), "estimated_gain_s": None,
+            })
         if plan["vehicle_id"] in self._auth:
             self._publish(plan, self.clock())
         return plan
@@ -227,6 +253,7 @@ class DispatcherAgent(Agent):
 
         weights = self._weights(world_view)
         start, approach, head_s = self._resolve_from(plan, world_view)
+        closed_edges = getattr(world_view, "closed_edges", ())
         path = self._shortest(start, plan["node"], weights)
         if path is None:
             return False
@@ -246,7 +273,12 @@ class DispatcherAgent(Agent):
         # Trigger re-plan if:
         # 1. Total cost exceeds original plan cost by 25%, OR
         # 2. Current path ahead is congested (>15% slower than alternative) and a better route exists
-        is_congested = (cost > plan["cost"] * _CONGESTION_RATIO) or (path_diverges and curr_cost > cost * 1.15)
+        route_closed = any(edge in closed_edges for edge in zip(curr_rem, curr_rem[1:]))
+        is_congested = route_closed or (cost > plan["cost"] * _CONGESTION_RATIO) or (path_diverges and curr_cost > cost * 1.15)
+        if self.config.emergency_priority.mode == "adaptive":
+            return self._consider_reroute(plan, world_view, start, approach, head_s, curr_rem, path, weights,
+                                          reason="road closure" if route_closed else "traffic cost",
+                                          required=route_closed)
         if not is_congested:
             return False
 
@@ -261,8 +293,59 @@ class DispatcherAgent(Agent):
                 "approach_edge": approach,
             }
         )
+        if curr_rem != path:
+            self.reroute_events.append({
+                "type": "emergency_reroute", "tick": float(world_view.tick),
+                "vehicle_id": vehicle_id,
+                "reason": "Road closure" if route_closed else "Traffic cost triggered replanning",
+                "old_path": curr_rem, "new_path": list(path),
+                "estimated_gain_s": curr_cost - cost if not route_closed else None,
+            })
         if plan["vehicle_id"] in self._auth:
             self._publish(plan, float(world_view.tick))
+        return True
+
+    def consider_conflict_reroute(self, vehicle_id, junction_id, denied_s, world_view):
+        """Avoid an upcoming conflict only when the detour repays the predicted wait."""
+        plan = self._plans.get(vehicle_id)
+        if plan is None:
+            return
+        start, approach, head_s = self._resolve_from(plan, world_view)
+        route = plan["path"]
+        remaining = route[route.index(start):] if start in route else []
+        if junction_id not in remaining[1:] or junction_id == plan["node"]:
+            return
+        weights = self._weights(world_view)
+        alternative = self._shortest(start, plan["node"], weights, {junction_id})
+        if alternative:
+            self._consider_reroute(plan, world_view, start, approach, head_s, remaining, alternative,
+                                   weights, reason="predicted intersection conflict", denied_s=denied_s,
+                                   conflict_junction=junction_id)
+
+    def _consider_reroute(self, plan, world_view, start, approach, head_s, current, alternative, weights,
+                          *, reason, required=False, denied_s=0.0, conflict_junction=None):
+        config = self.config.emergency_priority
+        now = float(world_view.tick)
+        if not current or current == alternative:
+            return False
+        old_cost = self._travel_time(current, weights) + head_s
+        new_cost = self._travel_time(alternative, weights) + head_s
+        gain = old_cost + denied_s - new_cost
+        if not required and (gain < config.reroute_gain_s or plan["reroute_count"] >= config.max_reroutes
+                             or now - plan["last_reroute_at"] < config.reroute_cooldown_s):
+            return False
+        eta, total = self._schedule(alternative, head_s)
+        plan.update(path=alternative, weights=weights, cost=new_cost, eta_by_junction=eta,
+                    total_eta_s=total, approach_edge=approach, last_reroute_at=now,
+                    reroute_count=plan["reroute_count"] + (not required))
+        self.reroute_events.append({
+            "type": "emergency_reroute", "tick": now, "vehicle_id": plan["vehicle_id"],
+            "junction_id": conflict_junction, "reason": reason, "old_path": current,
+            "new_path": alternative, "estimated_gain_s": gain if not required else None,
+            "estimated_denial_s": denied_s,
+        })
+        if plan["vehicle_id"] in self._auth:
+            self._publish(plan, now)
         return True
 
     def _publish(self, plan: Dict[str, Any], now: float) -> None:
@@ -304,6 +387,9 @@ class DispatcherAgent(Agent):
                     eta_t=now + eta[node],
                     approach_edge=approach or "",
                     exit_edge=exit_edge,
+                    severity=plan["severity"] if self.config.emergency_priority.mode == "adaptive" else "HIGH",
+                    alternative_routes=plan["alternatives"] if not terminus and i < len(path) - 1 else 0,
+                    expires_at=plan["expires_at"],
                     ts=now,
                     sender=self.id,
                     recipient=node,
@@ -343,6 +429,8 @@ class DispatcherAgent(Agent):
             spacing = self.config.vehicle_length_m + self.config.avg_gap_m
             jam_per_km = int(data.get("lanes", 1)) * 1000.0 / spacing
 
+        if not self.config.congestion_aware_routing:
+            return length / limit
         densities = getattr(world_view, "densities", {}) or {}
         queues = getattr(world_view, "queues", {}) or {}
         density = min(1.0, max(0.0, float(densities.get(edge, 0.0))) / jam_per_km)
@@ -365,16 +453,18 @@ class DispatcherAgent(Agent):
     def _weights(self, world_view: Any) -> Dict[Tuple[str, str], float]:
         """Cost every edge of the network for the current world view (cached per tick)."""
         tick = getattr(world_view, "tick", None)
-        if tick is not None and self._cached_weights_tick == tick:
+        closed_edges = getattr(world_view, "closed_edges", frozenset())
+        cache_key = (tick, closed_edges)
+        if tick is not None and self._cached_weights_tick == cache_key:
             return self._cached_weights
 
         edge_iter = self._static_edge_params.keys() if self._static_edge_params else self.network.graph.edges()
         weights = {
             edge: self._edge_cost(edge, world_view)
-            for edge in edge_iter
+            for edge in edge_iter if edge not in closed_edges
         }
         if tick is not None:
-            self._cached_weights_tick = tick
+            self._cached_weights_tick = cache_key
             self._cached_weights = weights
         return weights
 
@@ -384,14 +474,20 @@ class DispatcherAgent(Agent):
         b = self.network.graph.nodes[v]
         return math.hypot(b["x"] - a["x"], b["y"] - a["y"]) / self.config.ambulance_max_mps
 
+    def _routable_graph(self, weights, blocked=None):
+        graph = self.network.graph
+        if blocked or len(weights) != graph.number_of_edges():
+            return nx.restricted_view(
+                graph, list(blocked or ()), [edge for edge in graph.edges if edge not in weights],
+            )
+        return graph
+
     def _shortest(
         self, origin: str, target: str, weights: Dict[Tuple[str, str], float],
         blocked: Optional[Set[str]] = None,
     ) -> Optional[List[str]]:
         """A* shortest path, optionally avoiding a set of blocked junctions."""
-        graph = self.network.graph
-        if blocked:
-            graph = nx.restricted_view(graph, list(blocked), [])
+        graph = self._routable_graph(weights, blocked)
         try:
             return nx.astar_path(
                 graph, origin, target,
@@ -403,7 +499,7 @@ class DispatcherAgent(Agent):
 
     def _travel_time(self, path: Sequence[str], weights: Dict[Tuple[str, str], float]) -> float:
         """Sum the cost model over a path."""
-        return sum(weights[(u, v)] for u, v in zip(path, path[1:]))
+        return sum(weights.get((u, v), float("inf")) for u, v in zip(path, path[1:]))
 
     def _alternatives(
         self, origin: str, target: str, weights: Dict[Tuple[str, str], float]
@@ -412,7 +508,7 @@ class DispatcherAgent(Agent):
         paths: List[List[str]] = []
         try:
             for path in nx.shortest_simple_paths(
-                self.network.graph, origin, target,
+                self._routable_graph(weights), origin, target,
                 weight=lambda u, v, d: weights[(u, v)],
             ):
                 paths.append(path)

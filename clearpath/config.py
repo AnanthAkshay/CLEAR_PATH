@@ -11,6 +11,8 @@ import warnings
 from dataclasses import dataclass, field
 from typing import Any
 
+from clearpath.priority import EmergencyPriorityConfig
+
 DEV_DEFAULT_SECRET = "clearpath-dev-secret-key-12345"
 
 
@@ -65,6 +67,16 @@ class SimConfig:
     tick_seconds: float = 1.0
     max_ticks: int = 900
     seed: int = 42
+    scenario: str | None = None
+    junction_policy: str = "rule"
+    ppo_checkpoint: str | None = None
+    congestion_aware_routing: bool = True
+    green_wave_coordination: bool = True
+    emergency_priority: EmergencyPriorityConfig = field(default_factory=EmergencyPriorityConfig)
+    pressure_hysteresis: float = 0.05
+    traffic_direction_bias: float = 0.0
+    bus_latency_ticks: int | None = None
+    bus_drop_probability: float | None = None
 
     # Speed limits and vehicle dynamics
     arterial_mps: float = 16.7
@@ -112,6 +124,8 @@ class SimConfig:
 
     def __post_init__(self) -> None:
         """Trigger loud security warning if dev default secret is in use."""
+        if self.traffic_direction_bias < 0 or self.pressure_hysteresis < 0:
+            raise ValueError("Directional bias and pressure hysteresis must be nonnegative")
         if self.hmac_secret == DEV_DEFAULT_SECRET:
             warnings.warn(
                 "SECURITY WARNING: Using insecure development default HMAC secret! "

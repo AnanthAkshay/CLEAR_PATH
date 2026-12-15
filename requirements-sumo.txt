@@ -1,0 +1,3 @@
+﻿# Optional local SUMO pilot dependencies. The default application does not import these.
+eclipse-sumo==1.29.0
+traci==1.29.0

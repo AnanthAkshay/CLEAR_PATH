@@ -1,5 +1,7 @@
 # ClearPath-lite Empirical Benchmark Results
 
+Sections 1–8 describe historical experiments. See the final integration smoke results at the end for the current verification run. Phase 01 corrected the cross-traffic delay lifecycle, ambulance clearance enforcement, and recovery measurement. See [metric definitions](METRICS.md) and the [verification log](UPGRADE_LOG.md) for the current methodology.
+
 This document presents empirical benchmark results collected from fresh runs of the ClearPath-lite test suite (`pytest -q`), scenario evaluation scripts (`run_normal.py`, `run_emergency.py`, `run_spoofed.py`, `run_all.py`), 5-seed parametric sweeps, and multi-agent reinforcement learning evaluations.
 
 ## Table of Contents
@@ -153,3 +155,16 @@ Executed on a $3 \times 3$ grid with 160 ticks (`seed=42`, `demand="med"`) compa
 - For RL network training specifications and reward formulation, see [RL_POLICY.md](RL_POLICY.md).
 - For test suite verification commands, see [TESTING.md](TESTING.md).
 
+
+## Final integration smoke results
+
+| Controller | Medium completed / requested | Medium travel / civilian wait (s) | Rush-hour completed / requested | Rush-hour travel / civilian wait (s) |
+|---|---:|---:|---:|---:|
+| Fixed-time | 2/2 | 69.50 / 9.24 | 2/2 | 86.00 / 11.80 |
+| Ordinary max-pressure | 2/2 | 59.00 / 5.43 | 2/2 | 77.00 / 6.10 |
+| Rule-based full CLEAR_PATH | 2/2 | 38.00 / 9.60 | 2/2 | 63.00 / 13.32 |
+| Bundled DQN | 1/2 | 49.00 / 5.61 | 2/2 | 89.00 / 7.85 |
+| Revised DQN | 1/2 | 61.00 / 12.23 | 1/2 | 61.00 / 14.04 |
+| MaskablePPO | 0/2 | unavailable / 11.34 | 0/2 | unavailable / 16.38 |
+
+Travel time is conditional on completion, and waits are means of per-run civilian waits. All eleven arms, including ablations, are in `experiments/final-audit-quick/report.md`. The routing and coordination ablations matched the full rule-based arm in these four smoke cases. The run establishes reproducible integration on those cases. It provides limited evidence about model quality because evaluation uses two seeds per case and the new learned policies were trained for two short episodes. See [benchmark methodology](EVALUATION.md) and the [readiness report](READINESS_REPORT.md).
